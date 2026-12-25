@@ -6,6 +6,7 @@ import { mkdtemp, cp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createContext, runInContext, type Context } from "node:vm";
+import { createInMemoryReact, type HostProps } from "./in-memory-react.ts";
 
 const REPO_ROOT = process.cwd();
 const app = process.env.PASEO_RUNTIME_APP ?? join(homedir(), ".local/share/paseo-runtime/app");
@@ -36,17 +37,9 @@ interface RegisteredSlot {
 function createSmokeHostStubs(
   translations: Record<string, unknown>,
   runtime: { resolve(text: unknown, locale?: string): string },
+  onRpcCall: () => void,
 ) {
-  const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props });
-  const reactStub = {
-    useState: (initial: unknown) => [typeof initial === "function" ? (initial as () => unknown)() : initial, () => {}],
-    useReducer: (_reducer: unknown, initial: unknown) => [initial, () => {}],
-    useRef: (current: unknown) => ({ current }),
-    useEffect: () => {},
-    useLayoutEffect: () => {},
-    useCallback: (fn: unknown) => fn,
-    useMemo: (fn: () => unknown) => fn(),
-  };
+  const harness = createInMemoryReact();
   const sdkStub = {
     ...translations,
     useTranslation: (messages: { message(key: string): unknown }) => ({
@@ -63,31 +56,58 @@ function createSmokeHostStubs(
     usePaseo: () => ({ hosts: { list: async () => ({ self: { serverId: "host-a", label: "Local" }, hosts: [] }) } }),
     getPaseoClient: () => ({ projects: { list: async () => ({ projects: [] }) } }),
     useSettings: () => ({ status: "loading", saving: false, saveError: null, save: async () => false }),
-    useRpc: () => async () => { throw new Error("unexpected rpc during collapsed smoke mount"); },
+    useRpc: () => async () => {
+      onRpcCall();
+      throw new Error("unexpected rpc during collapsed smoke mount");
+    },
   };
-  return { jsx, reactStub, sdkStub };
+  return { harness, sdkStub };
 }
 
-function assertSmokeSidebarMount(sidebarSlot: RegisteredSlot, openedScreens: unknown[]): void {
+async function assertSmokeSidebarMount(params: {
+  readonly harness: ReturnType<typeof createInMemoryReact>;
+  readonly sidebarSlot: RegisteredSlot;
+  readonly events: string[];
+  readonly openedScreens: unknown[];
+  readonly getRpcCalls: () => number;
+}): Promise<void> {
+  const { harness, sidebarSlot, events, openedScreens, getRpcCalls } = params;
   assert.ok(typeof sidebarSlot.Component === "function");
-  let dismissed = 0;
-  const tree = sidebarSlot.Component({
-    theme: {
-      colors: {
-        surface0: "#111", surface1: "#222", surface2: "#333", border: "#444",
-        foreground: "#eee", foregroundMuted: "#aaa", accent: "#96c", accentForeground: "#fff",
-        statusSuccess: "#0a0", statusWarning: "#fa0", statusDanger: "#f00",
+  const ui = harness.mount(() =>
+    harness.react.createElement(sidebarSlot.Component as never, {
+      theme: {
+        colors: {
+          surface0: "#111", surface1: "#222", surface2: "#333", border: "#444",
+          foreground: "#eee", foregroundMuted: "#aaa", accent: "#96c", accentForeground: "#fff",
+          statusSuccess: "#0a0", statusWarning: "#fa0", statusDanger: "#f00",
+        },
       },
-    },
-    layout: { compact: false, platform: "web" },
-    active: { workspace: null, agent: null },
-    navigation: { openWorkspace() {}, openAgent() {} },
-    dismiss: () => { dismissed += 1; },
-  }) as { type: unknown; props: Record<string, unknown> };
-  assert.equal(typeof tree, "object");
-  assert.ok(tree !== null);
-  assert.equal(dismissed, 0);
+      layout: { compact: false, platform: "web" },
+      active: { workspace: null, agent: null },
+      navigation: { openWorkspace() {}, openAgent() {} },
+      dismiss: () => { events.push("dismiss"); },
+    }),
+  );
+  await ui.settle();
+
+  const text = ui.readText();
+  assert.match(text, /任务树/, "compiled clientBundle must render WorkspaceSidebar title");
+  assert.match(text, /显示偏好/, "compiled clientBundle must render display preferences button");
+  assert.match(text, /Try/, "compiled clientBundle must render Try shortcut button");
+  assert.equal(getRpcCalls(), 0, "collapsed compiled WorkspaceSidebar must make 0 useRpc calls");
+  assert.deepEqual(events, []);
   assert.deepEqual(openedScreens, []);
+
+  const tryBtn = ui.findButtonExact("Try");
+  assert.ok(tryBtn, "compiled clientBundle must expose top-bar Try Pressable");
+  (tryBtn.props.onPress as () => void)();
+  ui.render();
+  await ui.settle();
+
+  assert.deepEqual(events, ["dismiss", "openScreen:try"], "dismiss() must run strictly before openScreen()");
+  assert.deepEqual(openedScreens, [{ screenId: "try" }]);
+  assert.equal(getRpcCalls(), 0);
+  ui.unmount();
 }
 
 async function verifyClientBundle(bundle: string) {
@@ -98,7 +118,9 @@ async function verifyClientBundle(bundle: string) {
   const removed: string[] = [];
   const legacySidebarItems = new Set<string>();
   const slots = new Map<string, RegisteredSlot>();
+  const events: string[] = [];
   const openedScreens: unknown[] = [];
+  let rpcCalls = 0;
 
   function registry(method: string, ids = new Set<string>()) {
     return (slot: RegisteredSlot) => {
@@ -121,7 +143,10 @@ async function verifyClientBundle(bundle: string) {
 
   const client = {
     i18n: runtime,
-    openScreen: (input: unknown) => { openedScreens.push(input); },
+    openScreen: (input: { screenId?: string }) => {
+      events.push("openScreen:" + String(input?.screenId ?? ""));
+      openedScreens.push(input);
+    },
     addScreen: registry("addScreen"),
     addSettingsScreen: registry("addSettingsScreen"),
     addSidebarItem: registry("addSidebarItem", legacySidebarItems),
@@ -140,17 +165,20 @@ async function verifyClientBundle(bundle: string) {
     added.length = removed.length = 0;
     slots.clear();
 
-    const { jsx, reactStub, sdkStub } = createSmokeHostStubs(translations, runtime);
+    const { harness, sdkStub } = createSmokeHostStubs(translations, runtime, () => { rpcCalls += 1; });
+    const Modal = Object.assign((p: HostProps) => harness.jsxRuntime.jsx("Modal", p), { Content: "Modal.Content" });
     const factory = globalThis.eval(bundle) as (req: (name: string) => unknown) => {
       default(c: typeof client): () => Promise<void>;
     };
     const { default: contribute } = factory((name: string) => {
       assert.ok(ALLOWED_EXTERNAL_SPECIFIERS.has(name), `disallowed external specifier in clientBundle: ${name}`);
       if (name === "@getpaseo/plugin/client") return sdkStub;
-      if (name === "react") return reactStub;
-      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "Fragment" };
+      if (name === "react") return harness.react;
+      if (name === "react/jsx-runtime") return harness.jsxRuntime;
       if (name === "react-native") return { View: "View", Text: "Text", Pressable: "Pressable", ScrollView: "ScrollView" };
-      if (name === "@getpaseo/plugin/client/ui") return { ScrollView: "ScrollView", TextInput: "TextInput", useToast: () => ({ show() {} }) };
+      if (name === "@getpaseo/plugin/client/ui") {
+        return { Modal, ScrollView: "ScrollView", TextInput: "TextInput", SidebarRow: "SidebarRow", useToast: () => ({ show() {} }) };
+      }
       return runtimeRequire(name);
     });
 
@@ -171,7 +199,7 @@ async function verifyClientBundle(bundle: string) {
     assert.equal(translations.isPluginMessage(sidebarSlot.title), true);
     assert.equal(runtime.resolve(translations.requirePluginText(sidebarSlot.title), "en"), "Workspace");
     assert.equal(runtime.resolve(translations.requirePluginText(sidebarSlot.title), "zh-CN"), "工作台");
-    assertSmokeSidebarMount(sidebarSlot, openedScreens);
+    await assertSmokeSidebarMount({ harness, sidebarSlot, events, openedScreens, getRpcCalls: () => rpcCalls });
 
     await dispose();
     assert.deepEqual(removed, added.slice().reverse());

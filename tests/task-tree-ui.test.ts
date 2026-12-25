@@ -461,6 +461,17 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
     assert.equal(values.has(ownKey), false);
     assert.ok(button("折叠分组 运行中"));
 
+    // Verify visibilitychange and storage preference sync events
+    setNative({ projectFilters: [JSON.stringify(["remote", "project"])] });
+    await triggerSync("visibilitychange");
+    assert.match(read(), /远程检查/);
+    assert.doesNotMatch(read(), /发布准备/);
+    setNative({ hostFilters: ["host"] });
+    await triggerSync("storage");
+    checkPrivate();
+    setNative();
+    await triggerSync("focus");
+
     // Out-of-order useSharedKeys projects.list() resolution + duplicate projectKey exclusion
     const calls: string[] = [];
     const resolvers: ((v: { projects: { projectKey: string; projectId: string }[] }) => void)[] = [];

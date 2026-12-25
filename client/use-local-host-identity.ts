@@ -13,9 +13,19 @@ export type LocalHostIdentityState =
   | { readonly status: "error"; readonly host: null; readonly error: string; readonly retry: () => void };
 
 type InternalIdentity =
-  | { readonly status: "loading" }
-  | { readonly status: "ready"; readonly id: string; readonly fallbackLabel: string }
-  | { readonly status: "error"; readonly error: string; readonly failedOnlineSig: string };
+  | { readonly status: "loading"; readonly paseo: PluginPaseoApi | null | undefined }
+  | {
+      readonly status: "ready";
+      readonly paseo: PluginPaseoApi | null | undefined;
+      readonly id: string;
+      readonly fallbackLabel: string;
+    }
+  | {
+      readonly status: "error";
+      readonly paseo: PluginPaseoApi | null | undefined;
+      readonly error: string;
+      readonly failedOnlineSig: string;
+    };
 
 function onlineHostSignature(rawHosts: readonly PluginHostSummary[]): string {
   return rawHosts
@@ -30,8 +40,9 @@ function onlineHostSignature(rawHosts: readonly PluginHostSummary[]): string {
  * for surfaces such as `SidebarView` that do not receive `props.host`.
  *
  * Enforces monotonic request sequencing, unmount / `paseo`-swap cancellation,
- * manual retry, and automatic re-probing when the online host signature changes
- * after a transient error.
+ * synchronous zero-stale-frame isolation across `paseo` instance swaps, manual
+ * retry, and automatic re-probing when the online host signature changes even
+ * if a reconnect arrives while an earlier `hosts.list()` request is in flight.
  */
 export function useLocalHostIdentity(
   paseo: PluginPaseoApi | null | undefined,
@@ -51,25 +62,27 @@ export function useLocalHostIdentity(
 
   const seqRef = useRef(0);
   const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<InternalIdentity>({ status: "loading" });
+  const [state, setState] = useState<InternalIdentity>(() => ({ status: "loading", paseo }));
 
   useEffect(() => {
-    if (state.status === "error" && onlineSig !== state.failedOnlineSig) {
-      setState({ status: "loading" });
+    if (state.paseo === paseo && state.status === "error" && onlineSig !== state.failedOnlineSig) {
+      setState({ status: "loading", paseo });
       setAttempt(prev => prev + 1);
     }
-  }, [state.status, state.status === "error" ? state.failedOnlineSig : "", onlineSig]);
+  }, [paseo, state.paseo, state.status, state.status === "error" ? state.failedOnlineSig : "", onlineSig]);
 
   useEffect(() => {
     let active = true;
     const seq = ++seqRef.current;
-    setState({ status: "loading" });
+    const requestOnlineSig = onlineSigRef.current;
+    setState({ status: "loading", paseo });
 
     if (!paseo?.hosts || typeof paseo.hosts.list !== "function") {
       setState({
         status: "error",
+        paseo,
         error: "Host directory API unavailable",
-        failedOnlineSig: onlineSigRef.current,
+        failedOnlineSig: requestOnlineSig,
       });
       return () => {
         active = false;
@@ -84,20 +97,22 @@ export function useLocalHostIdentity(
         if (!id) {
           setState({
             status: "error",
+            paseo,
             error: "Empty local host identity",
-            failedOnlineSig: onlineSigRef.current,
+            failedOnlineSig: requestOnlineSig,
           });
           return;
         }
         const label = typeof res?.self?.label === "string" ? res.self.label.trim() : "";
-        setState({ status: "ready", id, fallbackLabel: label || id });
+        setState({ status: "ready", paseo, id, fallbackLabel: label || id });
       })
       .catch(error => {
         if (!active || !mountedRef.current || seqRef.current !== seq) return;
         setState({
           status: "error",
+          paseo,
           error: errorMessage(error),
-          failedOnlineSig: onlineSigRef.current,
+          failedOnlineSig: requestOnlineSig,
         });
       });
 
@@ -108,10 +123,13 @@ export function useLocalHostIdentity(
 
   const retry = () => {
     if (!mountedRef.current) return;
-    setState({ status: "loading" });
+    setState({ status: "loading", paseo });
     setAttempt(prev => prev + 1);
   };
 
+  if (state.paseo !== paseo) {
+    return { status: "loading", host: null, error: null, retry };
+  }
   if (state.status === "ready") {
     const matched = rawHosts.find(h => h.serverId === state.id);
     const label = matched?.label?.trim() || state.fallbackLabel || state.id;

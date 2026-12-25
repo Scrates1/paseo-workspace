@@ -332,6 +332,7 @@ test("I1: unmount and paseo-swap drop late hosts.list replies with zero postUnmo
   await ui1.settle();
   resolveOld({ self: { serverId: "HostOld", label: "StaleBox" } });
   await ui1.settle();
+  assert.match(ui1.readText(), /MacBook/);
   assert.doesNotMatch(ui1.readText(), /StaleBox/);
   ui1.unmount();
 
@@ -414,6 +415,116 @@ test("I1: transient host_offline error renders error + retry and auto-reprobes o
   ui.unmount();
 });
 
+test("I1 regression (in-flight reconnect): online transition arriving before hosts.list rejects still triggers auto-reprobe and heals", async () => {
+  resetEnv();
+  currentHosts = [{ serverId: "HostA", label: "MacBook", status: "offline" }];
+  let rejectFirst!: (err: Error) => void;
+  let attempts = 0;
+  currentPaseo = {
+    hosts: {
+      list: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise((_, reject) => { rejectFirst = reject; });
+        }
+        return Promise.resolve({ self: { serverId: "HostA", label: "MacBook" } });
+      },
+    },
+  };
+
+  const h = harness.react.createElement;
+  const ui = harness.mount(() =>
+    h(WorkspaceSidebar as never, {
+      theme: THEME,
+      layout: { compact: false, platform: "web" },
+      active: { workspace: null, agent: null },
+      navigation: { openWorkspace() {}, openAgent() {} },
+      dismiss() {},
+      openScreen() {},
+    }),
+  );
+  (ui.findButtonExact("Quick search")!.props.onPress as () => void)();
+  ui.render();
+  await ui.settle();
+  assert.equal(attempts, 1);
+
+  // Reconnect signal arrives BEFORE the first hosts.list() promise rejects!
+  currentHosts = [{ serverId: "HostA", label: "MacBook", status: "online" }];
+  ui.render();
+  await ui.settle();
+  assert.equal(attempts, 1);
+
+  // Now the first in-flight request rejects -> failedOnlineSig must preserve "" (pre-request), triggering automatic 2nd probe!
+  rejectFirst(new Error("host_offline"));
+  await ui.settle();
+
+  assert.equal(attempts, 2, "must automatically trigger second hosts.list() after in-flight reconnect");
+  assert.equal(ui.findButtonExact("Retry"), undefined);
+  assert.equal(ui.findButtonExact("Go")!.props.disabled, false);
+  assert.match(ui.readText(), /demo-try/);
+  assert.ok(rpcCalls.some(c => c.name === "try.catalog.query"));
+  ui.unmount();
+});
+
+test("I1 regression (paseo swap): switching from ready paseoA to pending paseoB leaks zero queries/borrows on first render frame", async () => {
+  resetEnv();
+  currentHosts = [
+    { serverId: "HostA", label: "MacBook", status: "online" },
+    { serverId: "HostB", label: "Linux Box", status: "online" },
+  ];
+  const paseoA = {
+    hosts: { list: async () => ({ self: { serverId: "HostA", label: "MacBook" } }) },
+  };
+  let paseoBListCalls = 0;
+  let resolvePaseoB!: (v: { self: { serverId: string; label: string } }) => void;
+  const paseoB = {
+    hosts: {
+      list: () => {
+        paseoBListCalls += 1;
+        return new Promise<{ self: { serverId: string; label: string } }>(resolve => { resolvePaseoB = resolve; });
+      },
+    },
+  };
+  currentPaseo = paseoA;
+
+  const h = harness.react.createElement;
+  const ui = harness.mount(() =>
+    h(WorkspaceSidebar as never, {
+      theme: THEME,
+      layout: { compact: false, platform: "web" },
+      active: { workspace: null, agent: null },
+      navigation: { openWorkspace() {}, openAgent() {} },
+      dismiss() {},
+      openScreen() {},
+    }),
+  );
+  (ui.findButtonExact("Quick search")!.props.onPress as () => void)();
+  ui.render();
+  await ui.settle();
+  assert.equal(ui.findButtonExact("Go")!.props.disabled, false);
+
+  // Clear call counters, then swap from ready paseoA to pending paseoB.
+  rpcCalls.length = 0;
+  remoteBorrows.length = 0;
+  currentPaseo = paseoB;
+  ui.render();
+  await ui.settle();
+
+  // Strictly zero stale-frame queries or remote borrows, Go disabled, and paseoB.hosts.list() called exactly once.
+  assert.equal(paseoBListCalls, 1);
+  assert.equal(rpcCalls.filter(c => c.name === "try.catalog.query").length, 0, "0 catalog queries while paseoB pending");
+  assert.equal(remoteBorrows.length, 0, "0 getPaseoClient borrows while paseoB pending");
+  assert.equal(ui.findButtonExact("Go")!.props.disabled, true);
+
+  // Settle paseoB on HostB and confirm clean recovery.
+  resolvePaseoB({ self: { serverId: "HostB", label: "Linux Box" } });
+  await ui.settle();
+  assert.equal(paseoBListCalls, 1);
+  assert.equal(ui.findButtonExact("Go")!.props.disabled, false);
+  assert.match(ui.readText(), /Linux Box/);
+  ui.unmount();
+});
+
 test("I2: collapsed 0 RPCs, strict dismiss-before-openScreen order, never openAgent, and desktop drawer unmount removes web keydown listener", async () => {
   resetEnv();
   currentPaseo = { hosts: { list: async () => ({ self: { serverId: "HostA", label: "MacBook" } }) } };
@@ -476,6 +587,9 @@ test("I2: collapsed 0 RPCs, strict dismiss-before-openScreen order, never openAg
   listener({ key: "Enter", shiftKey: true, preventDefault() {}, stopPropagation() {} });
   await ui.settle();
 
+  const execCalls = rpcCalls.filter(c => c.name === "try.intent.execute");
+  assert.equal(execCalls.length, 1);
+  assert.equal(execCalls[0]!.input.spawnAgent, true, "Shift+Enter must pass spawnAgent: true to try.intent.execute");
   assert.equal(openAgentCalls, 0, "must NEVER call view.navigation.openAgent for newly created/spawned agent");
   assert.deepEqual(events, ["dismiss", "openScreen:try"]);
   assert.equal(openScreens.length, 1);
