@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "ignoreGlobs": [
+    "**/.git/**",
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/target/**",
+    "**/__pycache__/**",
+    "**/.venv/**",
+    "**/venv/**",
+    "**/.next/**",
+    "**/.nuxt/**",
+    "**/.turbo/**",
+    "**/coverage/**",
+    "**/out/**",
+    "scripts/**"
+  ],
+  "fileLineExemptGlobs": [
+    "tests/**",
+    "**/tests/**",
+    "**/*.test.*",
+    "**/*.spec.*",
+    "*i18n*",
+    "**/*i18n*",
+    "**/*i18n*/**",
+    "*embedded*",
+    "**/*embedded*",
+    "**/*embedded*/**",
+    "scripts/*.py"
+  ],
+  "budgets": {
+    "maxFileLines": 900,
+    "maxFunctionLines": 140,
+    "maxComponentLines": 220,
+    "maxPositionalParams": 5,
+    "maxNestingDepth": 5,
+    "maxBranches": 30
+  },
+  "layerRules": [
+    {
+      "name": "try-core-zero-dep-purity",
+      "from": [
+        "shared/try-core/**"
+      ],
+      "forbid": [
+        "client/**",
+        "server/**",
+        "shared/*.ts",
+        "index.client.tsx",
+        "index.server.ts",
+        "node:*",
+        "react",
+        "react-native",
+        "zod",
+        "@getpaseo/**"
+      ],
+      "remediation": "Keep 'shared/try-core/' 100% dependency-free: never import adapters, Node builtins, React, Zod, or Paseo SDK; inject side effects through pure port interfaces."
+    },
+    {
+      "name": "shared-no-adapters",
+      "from": [
+        "shared/**"
+      ],
+      "forbid": [
+        "client/**",
+        "server/**",
+        "index.client.tsx",
+        "index.server.ts",
+        "node:*"
+      ],
+      "remediation": "Keep 'shared/' runtime-agnostic: never import 'client/', 'server/', entrypoints, or 'node:*' modules into shared contracts."
+    },
+    {
+      "name": "client-no-server",
+      "from": [
+        "client/**",
+        "index.client.tsx"
+      ],
+      "forbid": [
+        "server/**",
+        "index.server.ts",
+        "node:*"
+      ],
+      "remediation": "Move shared types/schemas to 'shared/' and call server logic via typed RPC boundaries instead of importing 'server/', 'index.server.ts', or 'node:*' in client code."
+    },
+    {
+      "name": "server-no-client",
+      "from": [
+        "server/**",
+        "index.server.ts"
+      ],
+      "forbid": [
+        "client/**",
+        "index.client.tsx",
+        "react",
+        "react-native"
+      ],
+      "remediation": "Extract shared data contracts into 'shared/' instead of importing UI/client modules or React into server code."
+    }
+  ],
+  "forbiddenPatterns": [
+    {
+      "id": "no-root-entrypoint-import",
+      "globs": [
+        "client/**/*.ts",
+        "client/**/*.tsx",
+        "server/**/*.ts",
+        "shared/**/*.ts"
+      ],
+      "scanStrippedCode": false,
+      "regex": "(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)[\"'][^\"']*\\bindex\\.(?:server\\.ts|client\\.tsx)[\"']",
+      "remediation": "Never import root plugin entrypoints ('index.server.ts' or 'index.client.tsx') from internal layers; extract shared types or contracts into 'shared/'."
+    },
+    {
+      "id": "try-core-no-parent-traversal-import",
+      "globs": [
+        "shared/try-core/**/*.ts"
+      ],
+      "scanStrippedCode": false,
+      "regex": "(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)[\"'][^\"']*(?:^|/)\\.\\.(?:/|$)[^\"']*[\"']",
+      "remediation": "Keep 'shared/try-core/' strictly self-contained with local './*.ts' imports only; never traverse outside 'shared/try-core/' via '..' segments."
+    },
+    {
+      "id": "client-web-isolation",
+      "globs": [
+        "index.client.tsx",
+        "client/**/*.ts",
+        "client/**/*.tsx"
+      ],
+      "excludeGlobs": [
+        "client/web.ts"
+      ],
+      "scanStrippedCode": true,
+      "regex": "(?:\\b(?:document|window|navigator)\\s*\\.|\\b(?:localStorage|sessionStorage|addEventListener|removeEventListener)\\b|\\b(?:className|onClick)\\s*=)",
+      "remediation": "Route all browser/DOM/WebStorage/keydown interactions exclusively through 'client/web.ts' gated by explicit 'platform === \"web\"', and never use web-only JSX props ('className', 'onClick') in React Native components."
+    },
+    {
+      "id": "client-no-platform-os",
+      "globs": [
+        "index.client.tsx",
+        "client/**/*.ts",
+        "client/**/*.tsx"
+      ],
+      "scanStrippedCode": true,
+      "regex": "(?:\\bPlatform\\s*\\.\\s*OS\\b|\\bimport\\b[^;]*\\bPlatform\\b[^;]*\\bfrom\\s*[\"']react-native[\"'])",
+      "remediation": "Never import 'Platform' from 'react-native' or check 'Platform.OS'; pass explicit 'layout.platform' props so Node harnesses and native/web surfaces behave deterministically."
+    }
+  ],
+  "antiBypass": {
+    "forbidDisableComments": true,
+    "forbidEmptyCatch": true,
+    "trackExplicitAny": true,
+    "forbidRustUnwrap": false
+  },
+  "ratchet": {
+    "fileLines": {},
+    "explicitAnyByFile": {},
+    "suppressionsByFile": {
+      "tests/client-ui.test.ts": 5
+    },
+    "functions": {}
+  }
+}

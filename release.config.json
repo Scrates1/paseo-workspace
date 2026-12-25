@@ -1,0 +1,17 @@
+{
+  "projectName": "paseo-workspace",
+  "repoSlug": "Scrates1/paseo-workspace",
+  "archivePrefix": "paseo-workspace",
+  "changelog": "CHANGELOG.md",
+  "prereleaseMode": "tag-only",
+  "tagPrefix": "",
+  "versionFiles": [
+    {
+      "path": "package.json",
+      "type": "json",
+      "keys": [
+        "version"
+      ]
+    }
+  ]
+}

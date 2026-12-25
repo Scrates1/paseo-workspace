@@ -1,0 +1,184 @@
+{
+  "specs": [
+    {
+      "label": "RemoteTryProtocol (safety)",
+      "spec": "specs/RemoteTryProtocol.tla",
+      "config": "specs/RemoteTryProtocol.cfg",
+      "mode": "safety",
+      "minDistinctStates": 100
+    },
+    {
+      "label": "RemoteTryProtocol (liveness)",
+      "spec": "specs/RemoteTryProtocol.tla",
+      "config": "specs/RemoteTryProtocolLiveness.cfg",
+      "mode": "liveness",
+      "minDistinctStates": 100
+    },
+    {
+      "label": "Grouping (safety)",
+      "spec": "specs/Grouping.tla",
+      "config": "specs/Grouping.cfg",
+      "mode": "safety",
+      "minDistinctStates": 600
+    },
+    {
+      "label": "Tree (safety)",
+      "spec": "specs/Tree.tla",
+      "config": "specs/Tree.cfg",
+      "mode": "safety",
+      "minDistinctStates": 200
+    },
+    {
+      "label": "TreeLiveness (liveness)",
+      "spec": "specs/Tree.tla",
+      "config": "specs/TreeLiveness.cfg",
+      "mode": "liveness",
+      "minDistinctStates": 200
+    }
+  ],
+  "brokenMutations": [
+    {
+      "label": "RemoteTryProtocolBrokenDoubleCreate",
+      "spec": "specs/RemoteTryProtocol.tla",
+      "config": "specs/RemoteTryProtocolBrokenDoubleCreate.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "SingleDirPerNonce"
+    },
+    {
+      "label": "RemoteTryProtocolBrokenSkipAck",
+      "spec": "specs/RemoteTryProtocol.tla",
+      "config": "specs/RemoteTryProtocolBrokenSkipAck.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "VerifiedAckBeforeNavAndAgent"
+    },
+    {
+      "label": "RemoteTryProtocolBrokenSkipGen",
+      "spec": "specs/RemoteTryProtocol.tla",
+      "config": "specs/RemoteTryProtocolBrokenSkipGen.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "CurrentGenBeforeNavAndAgent"
+    },
+    {
+      "label": "RemoteTryProtocolBrokenLaunchUnready",
+      "spec": "specs/RemoteTryProtocol.tla",
+      "config": "specs/RemoteTryProtocolBrokenLaunchUnready.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "ReadyBeforeLaunch"
+    },
+    {
+      "label": "GroupingBrokenFilter",
+      "spec": "specs/Grouping.tla",
+      "config": "specs/GroupingBrokenFilter.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "HiddenActive"
+    },
+    {
+      "label": "GroupingBrokenOrder",
+      "spec": "specs/Grouping.tla",
+      "config": "specs/GroupingBrokenOrder.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "Priority"
+    },
+    {
+      "label": "GroupingBrokenPin",
+      "spec": "specs/Grouping.tla",
+      "config": "specs/GroupingBrokenPin.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "PinPlacement"
+    },
+    {
+      "label": "TreeBrokenIdle",
+      "spec": "specs/Tree.tla",
+      "config": "specs/TreeBrokenIdle.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "ChildVisible"
+    },
+    {
+      "label": "TreeBrokenStale",
+      "spec": "specs/Tree.tla",
+      "config": "specs/TreeBrokenStale.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "BoundOnly"
+    },
+    {
+      "label": "TreeBrokenUnread",
+      "spec": "specs/Tree.tla",
+      "config": "specs/TreeBrokenUnread.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "EveryRun"
+    },
+    {
+      "label": "TreeBrokenPriority",
+      "spec": "specs/Tree.tla",
+      "config": "specs/TreeBrokenPriority.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "Priority"
+    },
+    {
+      "label": "TreeBrokenFilter",
+      "spec": "specs/Tree.tla",
+      "config": "specs/TreeBrokenFilter.cfg",
+      "expectedExitCode": 12,
+      "expectedStatus": "invariant",
+      "expectedProperty": "FilterSafe"
+    }
+  ],
+  "traces": [
+    {
+      "label": "RemoteTryProtocol production trace (unready + cross-host + reconnect stale + tampered)",
+      "spec": "specs/RemoteTryProtocol.tla",
+      "config": "specs/RemoteTryProtocolTrace.cfg",
+      "producerCmd": "node --experimental-strip-types --test tests/remote-spec-trace.test.ts",
+      "requiredActions": [
+        "SwitchHost",
+        "InvalidateContext",
+        "HostReconnect",
+        "BeginRemoteCreate",
+        "TargetPrepareDir",
+        "TargetConfirmWorkspace",
+        "TamperOrTimeout",
+        "ClientSettleVerified",
+        "ClientDropStale",
+        "ClientRejectUnverified"
+      ]
+    },
+    {
+      "label": "Grouping production trace",
+      "spec": "specs/Grouping.tla",
+      "config": "specs/Grouping.cfg",
+      "producerCmd": "node --experimental-strip-types --test tests/grouping-spec-trace.test.ts",
+      "requiredActions": [
+        "Workspace",
+        "Parent",
+        "Child",
+        "Filter",
+        "Pin"
+      ]
+    },
+    {
+      "label": "Tree production trace",
+      "spec": "specs/Tree.tla",
+      "config": "specs/Tree.cfg",
+      "producerCmd": "node --experimental-strip-types --test tests/tree-spec-trace.test.ts",
+      "requiredActions": [
+        "Turn",
+        "Child",
+        "Bind",
+        "Verify",
+        "Drop",
+        "Settle"
+      ]
+    }
+  ]
+}

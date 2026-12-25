@@ -1,0 +1,18 @@
+{
+  "name": "paseo-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Unified Paseo workbench combining Try instant fuzzy project launcher, lifecycle stow/graduate, and parent-child agent task tree.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Scrates1/paseo-workspace.git"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22.15.0"
+  }
+}

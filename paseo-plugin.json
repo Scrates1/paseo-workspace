@@ -1,0 +1,6 @@
+{
+  "id": "paseo-workspace",
+  "name": "Paseo Workspace",
+  "description": "Unified Paseo workbench combining Try instant fuzzy project launcher, lifecycle stow/graduate, and parent-child agent task tree",
+  "requirements": { "paseo": ">=0.20.2" }
+}
