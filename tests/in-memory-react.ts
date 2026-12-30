@@ -138,21 +138,14 @@ function createHooks(rt: RuntimeCtx) {
   }
 
   function useReducer<S, A = unknown>(reducer: (state: S, action: A) => S, initial: S): [S, (action?: A) => void] {
-    const c = nextCell(rt);
-    if (!("value" in c)) c.value = initial;
-    const owner = rt.active!;
-    return [
-      c.value as S,
-      (action?: A) => {
-        if (!owner.mounted) {
-          owner.root.postUnmountUpdates += 1;
-          return;
-        }
-        const resolved = reducer(c.value as S, action as A);
-        owner.root.dirty ||= !Object.is(c.value, resolved);
-        c.value = resolved;
-      },
-    ];
+    const [value, setValue] = useState(() => initial);
+    const current = useRef(reducer);
+    current.current = reducer;
+    // React keeps dispatch stable across renders, including for inline reducers.
+    const dispatch = useMemo(() => (action?: A) => {
+      setValue(previous => current.current(previous, action as A));
+    }, []);
+    return [value, dispatch];
   }
 
   function useRef<T>(initial: T): { current: T } {

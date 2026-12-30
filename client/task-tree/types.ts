@@ -1,3 +1,4 @@
+import type { TopicNode } from "./topic.ts";
 import type { AgentRef, ProjectRef, WorkspaceRef } from "@getpaseo/plugin/client";
 
 export type TaskBucket = "needs_input" | "failed" | "running" | "attention" | "done";
@@ -16,7 +17,6 @@ export type TaskNodeState =
 export type TaskGroupMode = "status" | "project" | "host";
 export type TaskTitleSource = "title" | "branch";
 export type TaskFilterField = "hostFilters" | "projectFilters" | "labelFilters";
-export type TaskDisplayItemKey = "project" | "host" | "branch" | "labels" | "time" | "diff";
 
 export interface TaskBackgroundWork {
   readonly count?: number;
@@ -47,6 +47,11 @@ export interface TaskAgentSnapshot {
 export interface TaskWorkspaceSnapshot {
   readonly ref: WorkspaceRef;
   readonly hostId?: string;
+  readonly kind?: string;
+  readonly directory?: string;
+  readonly parentWorkspace?: WorkspaceRef | null;
+  readonly parentAgent?: AgentRef | null;
+  readonly archivingAt?: string | null;
   readonly pinnedAt?: string | null;
   readonly labels?: readonly string[];
   readonly background?: boolean;
@@ -108,6 +113,7 @@ export interface TaskPreferenceFields {
   readonly time: boolean;
   readonly diff: boolean;
   readonly showBackground: boolean;
+  readonly flatWorkspace: boolean;
   readonly hostFilters: readonly string[];
   readonly projectFilters: readonly string[];
   readonly labelFilters: readonly string[];
@@ -152,39 +158,38 @@ export interface TaskItemDescription {
 }
 
 export interface TaskGroupEntry {
-  readonly item: TaskTreeNode | TaskWorkspaceSnapshot;
-  readonly level: number;
-  readonly status?: TaskSidebarStatus;
+  readonly key: string;
+  readonly agent?: TaskAgentSnapshot | null;
+  readonly workspace: TaskWorkspaceSnapshot | null;
+  readonly topic?: TopicNode;
+  readonly tree?: TaskTreeNode;
+  readonly bucket: TaskBucket;
+  readonly isPinned: boolean;
+  readonly isEmptyWorktree?: boolean;
 }
 
 export interface TaskGroupModel {
   readonly id: string;
   readonly heading: string;
-  readonly info: TaskItemDescription;
+  readonly finished: boolean;
   readonly items: readonly TaskGroupEntry[];
 }
 
-export interface TaskRowViewModel {
-  readonly key: string;
-  readonly ref: AgentRef | WorkspaceRef;
-  readonly isWorkspace: boolean;
+export interface TaskRowViewModel extends TaskGroupEntry {
   readonly level: number;
   readonly selected: boolean;
   readonly expanded: boolean;
   readonly canExpand: boolean;
   readonly containsActive: boolean;
-  readonly title: string;
   readonly name: string;
   readonly useBranchEllipsis: boolean;
-  readonly bucket: TaskBucket;
   readonly hasReceipt: boolean;
   readonly time: string;
-  readonly contextRepo: string | null;
-  readonly machine: string | null;
-  readonly showProject: boolean;
-  readonly repo: string;
   readonly detail: string;
-  readonly proof: string | null;
+  readonly meta: string;
+  readonly worktrees: number;
+  readonly additions: number;
+  readonly deletions: number;
   readonly expandLabel: string;
   readonly openLabel: string;
 }

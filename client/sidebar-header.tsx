@@ -20,22 +20,32 @@ export function SidebarHeader(props: PluginSidebarItemProps) {
   const { t } = useText();
   const badge = data ? (data.idleCandidateCount ? "🧹 " + data.idleCandidateCount : t("active") + " " + data.stats.activeTryWorkspaces) : "";
   return (
-    <SidebarRow
-      icon="Zap"
-      label={["Try", badge].filter(Boolean).join(" · ")}
-      active={props.currentScreen?.screenId === "try"}
-      onPress={() => props.openScreen({ screenId: "try" })}
-      trailing={
-        <Button
-          colors={props.theme.colors}
-          label={t("quick")}
-          onPress={event => {
-            event?.stopPropagation?.();
-            props.openPopover(TryQuickPopover);
-          }}
-        />
-      }
-    />
+    <>
+      <SidebarRow
+        id="board"
+        icon="LayoutDashboard"
+        label={t("boardNav")}
+        active={props.currentScreen?.screenId === "board"}
+        onPress={() => props.openScreen({ screenId: "board" })}
+      />
+      <SidebarRow
+        id="try"
+        icon="Zap"
+        label={["Try", badge].filter(Boolean).join(" · ")}
+        active={props.currentScreen?.screenId === "try"}
+        onPress={() => props.openScreen({ screenId: "try" })}
+        trailing={
+          <Button
+            colors={props.theme.colors}
+            label={t("quick")}
+            onPress={event => {
+              event?.stopPropagation?.();
+              props.openPopover(TryQuickPopover);
+            }}
+          />
+        }
+      />
+    </>
   );
 }
 
@@ -205,7 +215,7 @@ export function TryQuickPopover(props: PluginPopoverProps) {
       <View style={{ ...row, flexWrap: "nowrap" }}>
         <TextInput ref={input} autoFocus={!props.layout.compact} value={ui.query} onChangeText={edit} returnKeyType="go"
           blurOnSubmit={platform === "web" ? false : undefined} submitBehavior={platform === "web" ? "submit" : undefined}
-          style={{ flex: 1, minHeight: 44, paddingHorizontal: 10, color: colors.foreground, backgroundColor: colors.surface1,
+          style={{ outlineWidth: 0, outlineColor: "transparent", flex: 1, minHeight: 44, paddingHorizontal: 10, color: colors.foreground, backgroundColor: colors.surface1,
             borderColor: colors.border, borderWidth: 1, borderRadius: 8 }}
           accessibilityLabel={t("search")} placeholder={t("search")} placeholderTextColor={colors.foregroundMuted}
           onSubmitEditing={platform === "ios" ? () => submitTop(false) : undefined}

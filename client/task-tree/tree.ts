@@ -35,12 +35,12 @@ function stateOf(node: TaskTreeNode, busy: boolean): TaskNodeState {
   return node.agent.status === "closed" ? "closed" : "idle";
 }
 
-function summarize(node: TaskTreeNode): void {
+function summarize(node: TaskTreeNode, hasAttachedParent: boolean): void {
   const { agent: a, children } = node;
   const run = taskId(a.labels?.["task-tree.run"]);
   const verified = Boolean(run && run === a.labels?.["task-tree.verified"]);
   const busy = isBusy(a);
-  node.bucket = agentBucket(a);
+  node.bucket = agentBucket(a, hasAttachedParent);
   node.latest = Date.parse(a.lastActivityAt || a.updatedAt || a.createdAt || "") || 0;
   node.total = 1;
   node.busy = busy ? 1 : 0;
@@ -147,7 +147,8 @@ export function forest(
   }
   for (let i = order.length - 1; i >= 0; i -= 1) {
     const n = order[i]!;
-    summarize(n);
+    // The traversal starts with every root, then appends only attached children.
+    summarize(n, i >= roots.length);
     n.children.sort(recent);
   }
   return roots.sort(recent);

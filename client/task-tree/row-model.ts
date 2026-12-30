@@ -1,221 +1,209 @@
-import {
-  backgroundCount,
-  sidebarStatus,
-  statusLabels,
-  statusOrder,
-  workspaceActivity,
-} from "./status.ts";
+import type { Translate } from "../i18n.ts";
+import { isBusy, statusOrder } from "./status.ts";
+import { buildTopicIndex, disambiguateTitles, extractBranchOrSlug, type TopicNode } from "./topic.ts";
 import type {
-  TaskAgentSnapshot,
-  TaskBucket,
-  TaskGroupBucket,
-  TaskGroupEntry,
-  TaskGroupModel,
-  TaskItemDescription,
-  TaskPreferences,
-  TaskRowViewModel,
-  TaskSidebarStatus,
-  TaskTreeNode,
-  TaskWorkspaceSnapshot,
+  TaskAgentSnapshot, TaskBucket, TaskGroupBucket, TaskGroupEntry, TaskGroupModel,
+  TaskItemDescription, TaskPreferences, TaskRowViewModel, TaskTreeNode, TaskWorkspaceSnapshot,
 } from "./types.ts";
 
+type Workspace = TaskWorkspaceSnapshot;
+type Describe = (item: TaskAgentSnapshot | Workspace) => TaskItemDescription;
+type Workspaces = ReadonlyMap<string, Workspace>;
+
 export function joinParts(...parts: readonly (string | false | null | undefined)[]): string {
-  return parts.filter((p): p is string => Boolean(p)).join(" · ");
+  return parts.filter(Boolean).join(" · ");
 }
 
-export function formatStamp(value?: string | null): string {
-  if (!value) return "";
-  const d = new Date(value);
-  if (!Number.isFinite(+d)) return "";
+export function formatStamp(timestamp: number): string {
+  if (!timestamp) return "";
+  const d = new Date(timestamp);
   const pad = (v: number) => String(v).padStart(2, "0");
   return d.toDateString() === new Date().toDateString()
     ? pad(d.getHours()) + ":" + pad(d.getMinutes())
     : d.getMonth() + 1 + "/" + d.getDate();
 }
 
-export function isTreeNode(item: TaskTreeNode | TaskWorkspaceSnapshot): item is TaskTreeNode {
-  return "agent" in item;
+export function formatLines(value: number): string {
+  return value < 1000 ? String(value) : Math.round(value / 100) / 10 + "k";
 }
 
-export interface BuildGroupsInput {
-  readonly workspaceMode: boolean;
-  readonly entries: readonly (TaskTreeNode | TaskWorkspaceSnapshot)[];
-  readonly agents: readonly TaskAgentSnapshot[];
+export function statusLabel(bucket: TaskGroupBucket, t: Translate): string {
+  if (bucket === "needs_input") return t("needsDecision");
+  if (bucket === "attention") return t("reviewNeeded");
+  if (bucket === "done") return t("completed");
+  return t(bucket);
+}
+
+export interface RowContext {
+  readonly t: Translate;
   readonly prefs: TaskPreferences;
-  readonly describe: (item: TaskAgentSnapshot | TaskWorkspaceSnapshot) => TaskItemDescription;
-}
-
-export function buildTaskGroups(input: BuildGroupsInput): TaskGroupModel[] {
-  const { workspaceMode, entries, agents, prefs, describe } = input;
-  const activity = workspaceMode ? workspaceActivity(agents) : null;
-  const byProject = prefs.groupMode === "project";
-  const byStatus = prefs.groupMode === "status";
-  const groups = new Map<string, { heading: string; info: TaskItemDescription; items: TaskGroupEntry[] }>();
-
-  for (const item of entries) {
-    const target = isTreeNode(item) ? item.agent : item;
-    const info = describe(target);
-    const status = isTreeNode(item)
-      ? sidebarStatus(info.w, item)
-      : sidebarStatus(item, null, activity);
-    const key = byStatus
-      ? status.group
-      : byProject
-        ? (info.key ?? info.repo)
-        : info.host;
-    let group = groups.get(key);
-    if (!group) {
-      const heading = byStatus
-        ? statusLabels[key as TaskGroupBucket]
-        : byProject
-          ? joinParts(info.repo, prefs.host && info.machine)
-          : info.machine;
-      group = { heading, info, items: [] };
-      groups.set(key, group);
-    }
-    group.items.push({ item, level: 0, status });
-  }
-
-  const orderedIds: string[] = byStatus
-    ? statusOrder.filter(id => groups.has(id))
-    : [...groups.keys()];
-
-  return orderedIds.map(id => {
-    const group = groups.get(id)!;
-    return { id, heading: group.heading, info: group.info, items: group.items };
-  });
-}
-
-export interface BuildRowModelInput {
-  readonly item: TaskTreeNode | TaskWorkspaceSnapshot;
-  readonly level: number;
-  readonly groupInfo: TaskItemDescription;
-  readonly rootStatus?: TaskSidebarStatus;
-  readonly workspaceMode: boolean;
+  readonly describe: Describe;
   readonly activeAgentKey?: string;
   readonly activeWorkspaceKey?: string;
   readonly openKeys: ReadonlySet<string>;
-  readonly prefs: TaskPreferences;
-  readonly describe: (item: TaskAgentSnapshot | TaskWorkspaceSnapshot) => TaskItemDescription;
+  readonly workspaceRows: ReadonlyMap<string, TaskGroupEntry>;
 }
 
-function buildAgentExtras(node: TaskTreeNode): string {
-  const a = node.agent;
-  const bg = backgroundCount(a);
-  return joinParts(
-    node.permissions > 0 && node.hasFailure && "失败",
-    node.activeChildren > 0 && node.activeChildren + " 个进行中",
-    node.total > 1 && "共 " + (node.total - 1) + " 个子任务",
-    bg > 0 && "后台 " + bg,
-    a.requiresAttention && a.attentionReason === "finished" && "未读",
-  );
+// A flat row or a worktree shortcut describes only the sessions resident there.
+export function workspaceRows(
+  spaces: Workspaces, agents: readonly TaskAgentSnapshot[],
+  buckets: ReadonlyMap<string, TaskBucket> = buildTopicIndex({ spaces, allAgents: agents }).workspaceBuckets,
+): Map<string, TaskGroupEntry> {
+  const occupied = new Set(agents.map(a => a.workspace?.key));
+  const rows = new Map<string, TaskGroupEntry>();
+  for (const [key, w] of spaces) {
+    rows.set(key, {
+      key: "workspace:" + key, workspace: w, isPinned: Boolean(w.pinnedAt),
+      bucket: buckets.get(key)!, isEmptyWorktree: w.kind === "worktree" && !occupied.has(key),
+    });
+  }
+  return rows;
 }
 
-function resolveRowStatus(
-  item: TaskTreeNode | TaskWorkspaceSnapshot,
-  workspaceMode: boolean,
-  byStatus: boolean,
-  rootStatus?: TaskSidebarStatus,
-): { readonly bucket: TaskBucket; readonly primary: string; readonly extras: string } {
-  const pinned = byStatus && rootStatus?.group === "pinned";
-  const bucket: TaskBucket = workspaceMode
-    ? (rootStatus?.bucket ?? "attention")
-    : isTreeNode(item)
-      ? item.bucket
-      : "attention";
-  const workspaceOnly = Boolean(pinned && rootStatus && bucket !== rootStatus.bucket);
-  const showBucket = bucket !== "done" || workspaceMode || (pinned && !workspaceOnly);
-  const primary = joinParts(
-    showBucket && statusLabels[bucket],
-    workspaceOnly && rootStatus && "工作区" + statusLabels[rootStatus.bucket],
-  );
-  const extras = !workspaceMode && isTreeNode(item) ? buildAgentExtras(item) : "";
-  return { bucket, primary, extras };
-}
-
-function buildRowMeta(params: {
-  readonly prefs: TaskPreferences;
-  readonly info: TaskItemDescription;
-  readonly groupInfo: TaskItemDescription;
-  readonly workspace: TaskWorkspaceSnapshot | null;
-  readonly branch: string;
-  readonly primary: string;
-  readonly extras: string;
-  readonly bucket: TaskBucket;
-  readonly rootStatus?: TaskSidebarStatus;
-}) {
-  const { prefs, info, groupInfo, workspace: w, branch, primary, extras, bucket, rootStatus } = params;
-  const byStatus = prefs.groupMode === "status";
-  const context = prefs.contextProject && !prefs.project && (prefs.groupMode !== "project" || info.key !== groupInfo.key);
-  const machine = prefs.host && (byStatus || info.host !== groupInfo.host) ? info.machine : null;
-  const attributes = joinParts(
-    prefs.branch && !branch && w?.branch,
-    prefs.labels && w?.labels?.join(" / "),
-    prefs.diff && w?.diffStat && "+" + w.diffStat.additions + " −" + w.diffStat.deletions,
-  );
-  const detail = joinParts((!byStatus || rootStatus?.group !== bucket) && primary, extras, attributes);
-  return { context, machine, attributes, detail };
-}
-
-function resolveTimeText(
-  item: TaskTreeNode | TaskWorkspaceSnapshot,
-  w: TaskWorkspaceSnapshot | null,
-  enabled: boolean,
-): string {
-  if (!enabled) return "";
-  const source = isTreeNode(item)
-    ? (item.agent.lastActivityAt || item.agent.updatedAt || item.agent.createdAt)
-    : (w?.lastPromptAt || w?.createdAt);
-  return formatStamp(source);
-}
-
-export function buildTaskRowModel(input: BuildRowModelInput): TaskRowViewModel {
-  const { item, level, groupInfo, rootStatus, workspaceMode, prefs, describe } = input;
-  const node = isTreeNode(item) ? item : null;
-  const ws = isTreeNode(item) ? null : item;
-  const entity: TaskAgentSnapshot | TaskWorkspaceSnapshot = node ? node.agent : ws!;
-  const info = describe(entity);
-  const w = node ? info.w : ws;
-  const itemKey = node ? node.key : ws!.ref.key;
-  const selected = (workspaceMode ? input.activeWorkspaceKey : input.activeAgentKey) === entity.ref.key;
-  const expanded = input.openKeys.has(itemKey);
-  const canExpand = node !== null && node.children.length > 0;
-
-  const fallbackTitle = node ? node.agent.provider : ws!.name;
-  const title = entity.title || fallbackTitle || "未命名";
-  const branch = prefs.title === "branch" ? (w?.branch ?? "") : "";
-  const name = branch && branch !== title ? joinParts(branch, title) : title;
-
-  const { bucket, primary, extras } = resolveRowStatus(item, workspaceMode, prefs.groupMode === "status", rootStatus);
-  const meta = buildRowMeta({ prefs, info, groupInfo, workspace: w, branch, primary, extras, bucket, rootStatus });
-  const time = resolveTimeText(item, w, prefs.time);
-  const proof = node?.run ? (node.receipt ? "✓ 已验证 · " : "任务 · ") + node.run : null;
-  const status = joinParts(primary, extras);
-
+function topicEntry(topic: TopicNode, describe: Describe): TaskGroupEntry {
+  // Promote a visible descendant when the filter excluded the root.
+  const agent = topic.rootAgent ?? topic.children[0]?.agent;
+  const workspace = agent ? describe(agent).w : topic.rootWorkspace ?? topic.derivedWorkspaces[0]!;
   return {
-    key: itemKey,
-    ref: entity.ref,
-    isWorkspace: workspaceMode,
-    level,
-    selected,
-    expanded,
-    canExpand,
-    containsActive: node?.containsActive ?? false,
-    title,
-    name,
-    useBranchEllipsis: Boolean(branch),
-    bucket,
-    hasReceipt: Boolean(node?.receipt),
-    time,
-    contextRepo: meta.context ? info.repo : null,
-    machine: meta.machine,
-    showProject: prefs.project,
-    repo: info.repo,
-    detail: meta.detail,
-    proof,
-    expandLabel: (expanded ? "折叠 " : "展开 ") + title,
-    openLabel:
-      (workspaceMode ? "打开工作区 " : "打开 ")
-      + joinParts(name, (meta.context || prefs.project) && info.repo, meta.machine, status, meta.attributes, time, proof),
+    key: topic.key, agent, workspace, topic, bucket: topic.bucket,
+    isPinned: topic.isPinned, isEmptyWorktree: topic.isEmptyWorktree,
   };
+}
+
+export function buildTaskGroups(topics: readonly TopicNode[], ctx: RowContext): TaskGroupModel[] {
+  const { prefs, describe, t } = ctx;
+  const entries = prefs.flatWorkspace
+    ? [...ctx.workspaceRows.values()].filter(entry => describe(entry.workspace!).visible)
+    : topics.map(topic => topicEntry(topic, describe));
+  const groups = new Map<string, { heading: string; items: TaskGroupEntry[] }>();
+  const finished: TaskGroupEntry[] = [];
+  for (const entry of entries) {
+    if (!entry.isPinned && entry.bucket === "done") {
+      finished.push(entry);
+      continue;
+    }
+    const info = describe(entry.agent ?? entry.workspace!);
+    const status = entry.isPinned ? "pinned" : entry.bucket;
+    const id = prefs.groupMode === "status" ? status
+      : prefs.groupMode === "host" ? info.host : info.key ?? info.repo;
+    const heading = prefs.groupMode === "status" ? statusLabel(status, t)
+      : prefs.groupMode === "host" ? info.machine : joinParts(info.repo, prefs.host && info.machine);
+    const group = groups.get(id) ?? { heading, items: [] };
+    group.items.push(entry);
+    groups.set(id, group);
+  }
+  const ids = prefs.groupMode === "status" ? statusOrder.filter(id => groups.has(id)) : [...groups.keys()];
+  const result = ids.map(id => ({
+    ...groups.get(id)!, id: JSON.stringify([prefs.flatWorkspace, prefs.groupMode, id]), finished: false,
+  }));
+  if (finished.length) result.push({ id: "finished", heading: t("finished"), items: finished, finished: true });
+  return result;
+}
+
+function hasChildren({ topic, tree, agent, workspace }: TaskGroupEntry): boolean {
+  if (tree) return tree.children.length > 0;
+  if (!topic) return false;
+  return topic.children.some(child => child.agent !== agent || child.children.length > 0)
+    || topic.derivedWorkspaces.some(w => Boolean(agent) || w !== workspace);
+}
+
+function childEntries(entry: TaskGroupEntry, ctx: RowContext): TaskGroupEntry[] {
+  const { topic, tree, agent } = entry;
+  const children = topic?.children ?? tree?.children ?? [];
+  const rows = agentEntries(children.flatMap(child => child.agent === agent ? child.children : [child]), ctx.describe);
+  for (const w of topic?.derivedWorkspaces ?? []) {
+    if (!agent && w === entry.workspace) continue;
+    rows.push(ctx.workspaceRows.get(w.ref.key)!);
+  }
+  return rows;
+}
+
+function agentEntries(nodes: TaskTreeNode[], describe: Describe): TaskGroupEntry[] {
+  return nodes.map(tree => ({
+    key: "agent:" + tree.key, tree, agent: tree.agent, workspace: describe(tree.agent).w,
+    bucket: tree.bucket, isPinned: false,
+  }));
+}
+
+function titles(items: readonly TaskGroupEntry[], ctx: RowContext): Map<string, string> {
+  const inputs = items.map(({ key, agent, workspace }) => ({
+    key, id: (agent ?? workspace!).ref.id, workspace,
+    title: agent ? agent.title : workspace?.title ?? workspace?.name,
+    provider: agent?.provider ?? ctx.t("unnamed"),
+  }));
+  return disambiguateTitles(inputs);
+}
+
+function summary(entry: TaskGroupEntry, t: Translate): string {
+  const { topic, tree, bucket } = entry;
+  const total = topic?.totalSubtasks ?? (tree ? tree.total - 1 : 0);
+  const busy = topic?.busyCount ?? tree?.busy ?? 0;
+  if (bucket === "running" && total && busy) {
+    return busy + "/" + (total + 1) + " " + t("inProgress");
+  }
+  if (bucket !== "done") return statusLabel(bucket, t);
+  if (topic?.receipt || tree?.receipt) return "✓ " + t("verified");
+  if (entry.isEmptyWorktree) return t("emptyWorktree");
+  return total ? total + " " + t("subtasksDone") : t("completed");
+}
+
+function rowMeta(entry: TaskGroupEntry, ctx: RowContext): string {
+  const { prefs, describe } = ctx;
+  const w = entry.workspace;
+  const info = describe(entry.agent ?? w!);
+  const finished = entry.bucket === "done" && !entry.isPinned;
+  const branch = entry.tree && w?.kind === "worktree" ? extractBranchOrSlug(w) || w.name : prefs.branch && w?.branch;
+  return joinParts(
+    (prefs.project || prefs.contextProject) && (finished || prefs.groupMode !== "project") && info.repo,
+    prefs.host && (finished || prefs.groupMode !== "host") && info.machine,
+    prefs.title !== "branch" && branch, prefs.labels && w?.labels?.join(" / "),
+  );
+}
+
+function buildTaskRowModel(entry: TaskGroupEntry, title: string, level: number, ctx: RowContext): TaskRowViewModel {
+  const { agent, workspace: w, topic, tree, key } = entry;
+  const { prefs, t } = ctx;
+  const branch = prefs.title === "branch" && w?.branch;
+  const raw = agent ? agent.title : w?.title ?? w?.name;
+  const name = branch && branch !== title && title === raw?.trim() ? joinParts(branch, title) : title;
+  const detail = summary(entry, t);
+  const meta = rowMeta(entry, ctx);
+  const expanded = ctx.openKeys.has(key);
+  const stamp = topic?.latestActivityMs ?? tree?.latest ?? Date.parse(w?.lastPromptAt || w?.createdAt || "");
+  const diff = prefs.diff && (topic ?? (!agent ? w?.diffStat : null));
+  const additions = diff ? diff.additions : 0;
+  const deletions = diff ? diff.deletions : 0;
+  const hasReceipt = Boolean(topic?.receipt || tree?.receipt);
+  return {
+    ...entry, name, detail, meta, level, expanded, hasReceipt, additions, deletions,
+    worktrees: topic?.derivedWorktreeCount ?? 0,
+    time: prefs.time ? formatStamp(stamp) : "",
+    useBranchEllipsis: Boolean(branch && branch !== title),
+    selected: agent ? agent.ref.key === ctx.activeAgentKey : w!.ref.key === ctx.activeWorkspaceKey,
+    containsActive: topic?.containsActive ?? tree?.containsActive ?? false,
+    canExpand: hasChildren(entry),
+    expandLabel: t(expanded ? "collapse" : "expand") + " " + title,
+    openLabel: t(agent ? "open" : "openWorkspace") + " " + joinParts(name, detail,
+      agent && isBusy(agent) && entry.bucket !== "running" && t("running"), meta,
+      hasReceipt && (topic?.receipt ?? tree?.receipt), additions + deletions > 0 && "+" + additions + " −" + deletions),
+  };
+}
+
+export function groupRows(group: TaskGroupModel, ctx: RowContext): TaskRowViewModel[] {
+  const rows: TaskRowViewModel[] = [];
+  const stack: TaskRowViewModel[] = [];
+  function push(entries: readonly TaskGroupEntry[], level: number) {
+    const names = titles(entries, ctx);
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i]!;
+      stack.push(buildTaskRowModel(entry, names.get(entry.key)!, level, ctx));
+    }
+  }
+  push(group.items, 0);
+  while (stack.length) {
+    const row = stack.pop()!;
+    rows.push(row);
+    if (row.expanded) push(childEntries(row, ctx), row.level + 1);
+  }
+  return rows;
 }

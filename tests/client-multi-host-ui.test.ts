@@ -83,6 +83,8 @@ const settingsState = {
 
 const rpcBindings = new Map<string, (input: unknown) => Promise<unknown>>();
 const sdk = {
+  useWorkspaceLayout: () => ({ open() {} }),
+  openExternalUrl: async () => {},
   usePaseo: () => ({ hosts: { list: async () => ({ self: { serverId: "host-a", label: "MacBook" } }) } }),
   useAgent: () => null,
   useAgents: () => [],
@@ -121,7 +123,7 @@ const jsx = (type: Element["type"], props: Props, key?: string): Element => ({ t
 const Modal = Object.assign((props: Props) => jsx("Modal", props), { Content: "Modal.Content" });
 const ui = Object.assign(
   Object.fromEntries(
-    ["SidebarRow", "TextInput", "ScrollView", "SettingsSection", "SettingsCard", "SettingsRow",
+    ["Icon", "ComposerPill", "SidebarRow", "TextInput", "ScrollView", "SettingsSection", "SettingsCard", "SettingsRow",
       "SettingsInput", "SettingsSwitch", "SettingsSelect", "SettingsAction"].map(name => [name, name]),
   ),
   { Modal, useToast: () => ({ show: (msg: string) => toastLog.push(msg) }) },
@@ -331,6 +333,7 @@ function baseProps(overrides: Props = {}) {
     layout: { compact: false, platform: "web" as const },
     theme: { colors },
     params: {} as Record<string, string>,
+    openScreen() {},
     navigation: {
       supportsFocusHost: true,
       openWorkspace: () => {},
@@ -587,6 +590,7 @@ test("Quick Popover keeps single [device ▾] trigger with 6+ hosts, forwards ju
     rpc: async () => ({}),
     openScreen() {},
     addScreen: () => () => {},
+    addComposerPillItem: () => () => {},
     addSidebarHeaderItem: () => () => {},
     addSidebarView: () => () => {},
     addSettingsScreen: () => () => {},

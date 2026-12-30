@@ -1,18 +1,29 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Pressable, Text } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { PluginHostProps, PluginScreenProps } from "@getpaseo/plugin/client";
-import { useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useText, errorText } from "./i18n.ts";
 
 export type Colors = PluginHostProps["theme"]["colors"];
 export const row = { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 } as const;
+
+export function FixedIcon({ name, size, color }: { name: string; size: number; color: string }) {
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+      <Icon name={name} size={size} color={color} />
+    </View>
+  );
+}
+
 export function Button({ label, onPress, colors, selected, disabled }: {
   label: string; onPress(event?: { stopPropagation?(): void }): void; colors: Colors; selected?: boolean; disabled?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
-    accessibilityState={{ selected, disabled }} onPress={onPress} style={{ backgroundColor: selected ? colors.accent : colors.surface2,
-      opacity: disabled ? 0.5 : 1, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 7 }}>
-    <Text style={{ color: selected ? colors.accentForeground : colors.foreground }}>{label}</Text>
+    accessibilityState={{ selected, disabled }} onPress={onPress} style={{ backgroundColor: colors.surface2,
+      alignItems: "center", justifyContent: "center",
+      borderWidth: 1, borderColor: selected ? colors.accent : colors.border,
+      paddingHorizontal: 10, paddingVertical: 8, borderRadius: 7 }}>
+    <Text style={{ color: colors.foreground, fontWeight: selected ? "600" : "normal" }}>{label}</Text>
   </Pressable>;
 }
 

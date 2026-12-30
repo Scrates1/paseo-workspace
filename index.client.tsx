@@ -4,6 +4,8 @@ import type {
   PluginSidebarViewProps,
 } from "@getpaseo/plugin/client";
 import { bindClientLocale, errorText, messages, resolveMessage } from "./client/i18n.ts";
+import { BoardScreen } from "./client/board-screen.tsx";
+import { TopicProgressPill } from "./client/topic-pill.tsx";
 import { SettingsScreen } from "./client/settings-screen.tsx";
 import { SidebarHeader } from "./client/sidebar-header.tsx";
 import { TryScreen } from "./client/try-screen.tsx";
@@ -21,65 +23,78 @@ export default function contribute(client: PluginClientContext) {
     <WorkspaceSidebar {...props} openScreen={openScreen} />
   );
 
-  let cleanups: (() => void | Promise<void>)[];
+  const cleanups: (() => void | Promise<void>)[] = [unbindLocale];
+  async function dispose(rollback = false) {
+    const errors: unknown[] = [];
+    while (cleanups.length) {
+      try {
+        const pending = cleanups.pop()!();
+        if (pending) await pending;
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (!rollback && errors.length) throw errors[0];
+  }
   try {
-    cleanups = [
-      client.addScreen({ id: "try", title: m("title"), Component: TryScreen }),
-      client.addSidebarHeaderItem({ id: "launcher", title: m("title"), Component: SidebarHeader }),
-      client.addSidebarView({ id: "paseo-workspace", title: m("workspace"), Component: BoundWorkspaceSidebar }),
-      client.addSettingsScreen({ id: "settings", title: m("settings"), icon: "Settings", Component: SettingsScreen }),
-      client.addCommandCenterItem({
-        id: "open",
-        context: "global",
-        title: m("search"),
-        icon: "Zap",
-        onSelect: ctx => ctx.openScreen({ screenId: "try" }),
+    cleanups.push(client.addScreen({ id: "try", title: m("title"), Component: TryScreen }));
+    cleanups.push(client.addScreen({ id: "board", title: m("boardTitle"), Component: BoardScreen }));
+    cleanups.push(client.addComposerPillItem({ id: "topic-progress", title: m("topicProgress"), Component: TopicProgressPill }));
+    cleanups.push(client.addSidebarHeaderItem({ id: "launcher", title: m("title"), Component: SidebarHeader }));
+    cleanups.push(client.addSidebarView({ id: "paseo-workspace", title: m("workspace"), Component: BoundWorkspaceSidebar }));
+    cleanups.push(client.addSettingsScreen({ id: "settings", title: m("settings"), icon: "Settings", Component: SettingsScreen }));
+    cleanups.push(client.addCommandCenterItem({
+      id: "open",
+      context: "global",
+      title: m("search"),
+      icon: "Zap",
+      onSelect: ctx => ctx.openScreen({ screenId: "try" }),
+    }));
+    cleanups.push(client.addCommandCenterItem({
+      id: "board",
+      context: "global",
+      title: m("boardTitle"),
+      icon: "LayoutDashboard",
+      onSelect: ctx => ctx.openScreen({ screenId: "board" }),
+    }));
+    cleanups.push(client.addCommandCenterItem({
+      id: "graduate",
+      context: "workspace",
+      title: m("graduate"),
+      icon: "GraduationCap",
+      onSelect: ctx => ctx.openScreen({
+        screenId: "try",
+        params: { graduatePath: ctx.workspace.directory, commandNonce: nextNonce() },
       }),
-      client.addCommandCenterItem({
-        id: "graduate",
-        context: "workspace",
-        title: m("graduate"),
-        icon: "GraduationCap",
-        onSelect: ctx => ctx.openScreen({
+    }));
+    cleanups.push(client.addCommandCenterItem({
+      id: "stow",
+      context: "workspace",
+      title: m("stow"),
+      icon: "Archive",
+      onSelect: async ctx => {
+        const res = await ctx.rpc(tryCleanupRpc, { targetPaths: [ctx.workspace.directory], mode: "stow" });
+        if (res.blocked.length) {
+          throw new Error(res.blocked.map(b => errorText(b.code, k => resolveMessage(client.i18n, k))).join("\n"));
+        }
+      },
+    }));
+    cleanups.push(client.addSlashCommand({
+      name: "try",
+      context: "workspace",
+      description: m("search"),
+      argumentHint: m("search"),
+      onSubmit: (ctx: Pick<PluginClientContext, "openScreen"> & { args: string; workspace?: { hostId?: string; ref?: { hostId?: string } } }) => {
+        const hostId = ctx.workspace?.hostId ?? ctx.workspace?.ref?.hostId ?? "";
+        return ctx.openScreen({
           screenId: "try",
-          params: { graduatePath: ctx.workspace.directory, commandNonce: nextNonce() },
-        }),
-      }),
-      client.addCommandCenterItem({
-        id: "stow",
-        context: "workspace",
-        title: m("stow"),
-        icon: "Archive",
-        onSelect: async ctx => {
-          const res = await ctx.rpc(tryCleanupRpc, { targetPaths: [ctx.workspace.directory], mode: "stow" });
-          if (res.blocked.length) {
-            throw new Error(res.blocked.map(b => errorText(b.code, k => resolveMessage(client.i18n, k))).join("\n"));
-          }
-        },
-      }),
-      client.addSlashCommand({
-        name: "try",
-        context: "workspace",
-        description: m("search"),
-        argumentHint: m("search"),
-        onSubmit: (ctx: Pick<PluginClientContext, "openScreen"> & { args: string; workspace?: { hostId?: string; ref?: { hostId?: string } } }) => {
-          const hostId = ctx.workspace?.hostId ?? ctx.workspace?.ref?.hostId ?? "";
-          return ctx.openScreen({
-            screenId: "try",
-            params: { q: ctx.args, queryNonce: nextNonce(), hostId },
-          });
-        },
-      }),
-    ];
+          params: { q: ctx.args, queryNonce: nextNonce(), hostId },
+        });
+      },
+    }));
   } catch (error) {
-    unbindLocale();
+    void dispose(true);
     throw error;
   }
-  return async () => {
-    try {
-      for (const remove of cleanups.slice().reverse()) await remove();
-    } finally {
-      unbindLocale();
-    }
-  };
+  return () => dispose();
 }

@@ -311,7 +311,7 @@ export function TryScreen(props: PluginScreenProps) {
   });
 
   const fieldStyle = { padding: 12, fontSize: 18, color: colors.foreground, backgroundColor: colors.surface1,
-    borderColor: colors.border, borderWidth: 1, borderRadius: 8 };
+    borderColor: colors.border, borderWidth: 1, borderRadius: 8, outlineWidth: 0, outlineColor: "transparent" };
   const targetUnavailable = !targetReady;
 
   return (

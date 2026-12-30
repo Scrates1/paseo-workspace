@@ -181,7 +181,7 @@ declare module "@getpaseo/plugin/server" {
     setTitle(title: string): Promise<unknown>;
     agents: { create(input: { config: AgentConfig; prompt?: string }): Promise<{ id: string }> };
   }
-  export interface PaseoClientApi {
+  interface HostApi {
     projects: { list(): Promise<{ projects: { projectId: string; projectRootPath: string; projectDisplayName: string;
       projectKind: "git" | "non_git" | "directory" }[] }> };
     workspaces: {
@@ -204,8 +204,25 @@ declare module "@getpaseo/plugin/server" {
       models?: { id: string; isSelectable?: boolean }[] }[] }> };
     hosts: { list(): Promise<{ self?: { serverId: string; label?: string } | null }> };
   }
+  export interface PaseoClientApi extends HostApi {
+    workspaces: HostApi["workspaces"] & {
+      ref(id: string): {
+        refresh?(): Promise<{ gitRuntime?: { isDirty?: boolean | null } | null } | null>;
+        archive(requestId?: string): Promise<{
+          requestId?: string; workspaceId: string; archivedAt: string | null; error: string | null;
+          removedDirectory?: boolean; directoryLeftBehind?: unknown;
+        }>;
+        setPinned(pinned: boolean): Promise<{ pinnedAt: string | null }>;
+      };
+    };
+    agents: HostApi["agents"] & {
+      ref(id: string): {
+        archive(): Promise<{ archivedAt: string }>;
+      };
+    };
+  }
   export interface PluginHandlerContext {
-    paseo: PaseoClientApi;
+    paseo: HostApi;
   }
   export interface PluginHookContext extends PluginHandlerContext { signal: AbortSignal }
   export interface PluginServerContext {
@@ -261,6 +278,12 @@ declare module "react-native" {
     accessibilityState?: object;
     disabled?: boolean;
     onPress?(): void;
+    onHoverIn?(): void;
+    onHoverOut?(): void;
+    onPointerEnter?(): void;
+    onPointerLeave?(): void;
+    hitSlop?: number | { top?: number; bottom?: number; left?: number; right?: number };
+    testID?: string;
   };
   export function Text(props: Props): import("react/jsx-runtime").JSX.Element;
   export const View: typeof Text, Pressable: typeof Text;
@@ -271,6 +294,7 @@ declare module "react-native" {
 declare module "@getpaseo/plugin/client" {
   import type { Contract, Definition } from "@getpaseo/plugin";
   import type { PaseoClientApi } from "@getpaseo/plugin/server";
+  export type { PaseoClientApi };
   interface EntityRef<Kind extends string> {
     readonly kind?: Kind;
     readonly key: string;
@@ -281,7 +305,63 @@ declare module "@getpaseo/plugin/client" {
   export interface AgentRef extends EntityRef<"agent"> {}
   export interface ProjectRef extends EntityRef<"project"> {}
   export interface TerminalRef extends EntityRef<"terminal"> {}
-  export type PluginPaseoApi = PaseoClientApi;
+  export interface PluginPaseoApi extends PaseoClientApi {
+    workspaces: Omit<PaseoClientApi["workspaces"], "ref"> & {
+      ref(workspace: string | WorkspaceRef): ReturnType<PaseoClientApi["workspaces"]["ref"]>;
+    };
+    agents: Omit<PaseoClientApi["agents"], "ref"> & {
+      ref(agent: string | AgentRef): ReturnType<PaseoClientApi["agents"]["ref"]>;
+    };
+  }
+  export function openExternalUrl(url: string): Promise<void>;
+  export type PluginPanelTargetParams = Readonly<Record<string, string | number | undefined>>;
+  export interface PluginPanelTarget { panelId: string; params?: PluginPanelTargetParams }
+  export type PluginTabPlacement =
+    | { type: "focused" } | { type: "pane"; paneId: string } | { type: "beside" }
+    | { type: "split"; paneId: string; side: "left" | "right" | "top" | "bottom"; size?: number }
+    | { type: "explorer" };
+  export interface PluginOpenTabOptions {
+    placement?: PluginTabPlacement;
+    intent?: "reveal" | "background" | "new";
+  }
+  export interface PluginPane {
+    readonly id: string;
+    readonly kind: "main" | "explorer";
+    readonly tabIds: readonly string[];
+    readonly activeTabId: string | null;
+  }
+  export type PluginPanelLocation = "workspace" | "explorer";
+  export interface PluginLayoutTab {
+    readonly id: string;
+    readonly paneId: string | null;
+    readonly panelId: string;
+    readonly params: PluginPanelTargetParams;
+    readonly locations: readonly PluginPanelLocation[];
+    readonly title: string;
+    readonly modified: boolean;
+  }
+  export interface PluginWorkspaceLayoutState {
+    readonly panes: readonly PluginPane[];
+    readonly tabs: readonly PluginLayoutTab[];
+    readonly focusedPaneId: string | null;
+    readonly focusedTabId: string | null;
+    readonly explorer: { readonly visible: boolean };
+  }
+  export interface PluginTabLocation { readonly tabId: string; readonly paneId: string | null }
+  export interface PluginWorkspaceLayoutEvent { type: "changed" }
+  export interface PluginWorkspaceLayout {
+    readonly workspaceId: string;
+    open(target: PluginPanelTarget, options?: PluginOpenTabOptions): PluginTabLocation;
+    focus(tabId: string): void;
+    close(tabId: string): void;
+    move(tabId: string, placement: PluginTabPlacement): PluginTabLocation;
+    closePane(paneId: string): void;
+    readonly explorer: { show(): void; hide(): void; toggle(): void };
+    get(): PluginWorkspaceLayoutState;
+    subscribe(listener: (event: PluginWorkspaceLayoutEvent) => void): () => void;
+  }
+  export function useWorkspaceLayout(workspaceId: string): PluginWorkspaceLayout;
+  export function useWorkspaceLayout<T>(workspaceId: string, selector: (state: PluginWorkspaceLayoutState) => T): T;
   export function usePaseo(): PluginPaseoApi;
   export function useAgent(ref: string | AgentRef): import("../client/task-tree/types.ts").TaskAgentSnapshot | null;
   export function useWorkspace(ref: string | WorkspaceRef): import("../client/task-tree/types.ts").TaskWorkspaceSnapshot | null;
@@ -318,8 +398,18 @@ declare module "@getpaseo/plugin/client" {
   export type PluginScreenParams = Record<string, string>;
   export interface PluginOpenScreenInput { screenId: string; params?: PluginScreenParams }
   interface Location {screenId: string; params?: PluginScreenParams}
-  export interface PluginScreenProps extends PluginSurfaceProps { params: PluginScreenParams }
+  export interface PluginScreenProps extends PluginSurfaceProps { params: PluginScreenParams; openScreen(input: PluginOpenScreenInput): void }
   export interface PluginPopoverProps extends PluginHostProps {close(): void; openScreen(input: Location): void}
+  export interface PluginComposerPillPopoverProps extends PluginPopoverProps {
+    workspaceId: string;
+    agentId: string;
+  }
+  export interface PluginComposerPillItemProps extends PluginHostProps {
+    workspaceId: string;
+    agentId: string;
+    openScreen(input: PluginOpenScreenInput): void;
+    openPopover(Content: Component<PluginComposerPillPopoverProps>): void;
+  }
   export interface PluginSidebarItemProps extends PluginHostProps {
     currentScreen: Location | null; openScreen(input: Location): void; openPopover(component: Component<PluginPopoverProps>): void
   }
@@ -341,6 +431,7 @@ declare module "@getpaseo/plugin/client" {
   export interface PluginClientContext extends CommandContext {
     i18n: { readonly locale: string; t<K extends string>(messages: Messages<K>, key: K): string };
     addScreen(item: Item<PluginScreenProps>): Cleanup;
+    addComposerPillItem(item: Item<PluginComposerPillItemProps>): Cleanup;
     addSidebarView(item: Item<PluginSidebarViewProps>): Cleanup;
     addSidebarHeaderItem(item: Item<PluginSidebarItemProps>): Cleanup;
     addSettingsScreen(item: Item<PluginSurfaceProps> & {icon: string}): Cleanup;
@@ -360,10 +451,23 @@ declare module "@getpaseo/plugin/client/ui" {
     flex?: number; flexGrow?: number; flexShrink?: number; flexBasis?: Dimension; flexDirection?: "row" | "column";
     flexWrap?: "wrap" | "nowrap"; alignItems?: "flex-start" | "flex-end" | "center" | "stretch"; gap?: number;
     width?: Dimension; height?: Dimension; minHeight?: Dimension; maxHeight?: Dimension;
+    minWidth?: Dimension; maxWidth?: Dimension;
+    justifyContent?: "flex-start" | "flex-end" | "center" | "space-between" | "space-around" | "space-evenly";
+    alignSelf?: "auto" | "flex-start" | "flex-end" | "center" | "stretch" | "baseline";
+    position?: "relative" | "absolute" | "static";
+    top?: Dimension; bottom?: Dimension; left?: Dimension; right?: Dimension; opacity?: number;
     padding?: number; paddingHorizontal?: number; paddingVertical?: number; margin?: number;
+    paddingTop?: Dimension; paddingBottom?: Dimension; paddingLeft?: Dimension; paddingRight?: Dimension;
+    marginTop?: Dimension; marginBottom?: Dimension; marginLeft?: Dimension; marginRight?: Dimension;
+    marginHorizontal?: Dimension; marginVertical?: Dimension;
+    borderTopWidth?: number; borderBottomWidth?: number; borderLeftWidth?: number; borderRightWidth?: number;
+    borderTopColor?: string; borderBottomColor?: string; borderLeftColor?: string; borderRightColor?: string;
+    outlineWidth?: number; outlineColor?: string;
     backgroundColor?: string; borderColor?: string; borderWidth?: number; borderRadius?: number;
   }
-  export interface TextStyle extends ViewStyle { color?: string; fontSize?: number; fontWeight?: "normal" | "bold" }
+  export interface TextStyle extends ViewStyle {
+    color?: string; fontSize?: number; lineHeight?: number; fontWeight?: "normal" | "bold" | "500" | "600";
+  }
   export function ScrollView(props: Box & {ref?: {current: import("react-native").ScrollView | null}; style?: StyleProp<ViewStyle>;
     keyboardShouldPersistTaps?: "always" | "never" | "handled" | boolean; contentContainerStyle?: StyleProp<ViewStyle>}): Element;
   export function TextInput(props: {autoFocus?: boolean; accessibilityLabel?: string; placeholder?: string; placeholderTextColor?: string;
@@ -372,9 +476,26 @@ declare module "@getpaseo/plugin/client/ui" {
     onSubmitEditing?(e: {nativeEvent: {text: string}}): void;
     onKeyPress?(e: {nativeEvent: {key: string}; preventDefault(): void}): void}): Element;
   export function Modal(props: Box & {title: string; open: boolean; onOpenChange(value: boolean): void}): Element;
-  export namespace Modal {function Content(props: Box): Element}
-  export function useToast(): {show(message: string, options?: {variant?: string}): void};
-  export function SidebarRow(props: {icon: string; label: string; active: boolean; onPress(): void; trailing?: unknown}): Element;
+  export namespace Modal {
+    function Content(props: Box & {
+      style?: StyleProp<ViewStyle>; contentContainerStyle?: StyleProp<ViewStyle>; scrollable?: boolean;
+    }): Element;
+  }
+  export type ToastVariant = "default" | "info" | "success" | "warning" | "error";
+  export interface ToastOptions { variant?: ToastVariant; durationMs?: number }
+  export interface ToastApi {
+    show(message: string, options?: ToastOptions): void;
+    error(message: string): void;
+  }
+  export function useToast(): ToastApi;
+  export type IconProps = {size?: number; color?: string} & (
+    {name: string; icon?: never} | {icon: unknown; name?: never}
+  );
+  export function Icon(props: IconProps): Element;
+  export function ComposerPill(props: {
+    icon: string; label: string; title?: string; disabled?: boolean; onPress(): void | Promise<void>;
+  }): Element;
+  export function SidebarRow(props: {id?: string; icon: string; label: string; active: boolean; onPress(): void; trailing?: unknown}): Element;
   export function SettingsSection(props: Box & {title: string}): Element;
   export function SettingsRow(props: Box & {label: string}): Element;
   export function SettingsCard(props: Box): Element;

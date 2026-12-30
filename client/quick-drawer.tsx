@@ -337,6 +337,8 @@ export function QuickDrawer(props: QuickDrawerProps) {
           style={{
             flex: 1,
             minHeight: 36,
+            outlineWidth: 0,
+            outlineColor: "transparent",
             paddingHorizontal: 8,
             color: colors.foreground,
             backgroundColor: colors.surface0,
