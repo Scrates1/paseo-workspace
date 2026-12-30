@@ -61,7 +61,7 @@ export function TryToolbar(props: TryToolbarProps) {
           blurOnSubmit={platform === "web" ? false : undefined}
           submitBehavior={platform === "web" ? "submit" : undefined}
           onSubmitEditing={platform === "ios" ? props.onSubmit : undefined}
-          style={{ ...props.fieldStyle, flex: 1 }}
+          style={{ ...props.fieldStyle, flex: 1, outlineWidth: 0, outlineColor: "transparent" }}
           onKeyPress={event => {
             if (!props.webNodeRef.current) props.onKeyPress(event.nativeEvent, () => event.preventDefault());
           }}

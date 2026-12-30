@@ -29,7 +29,7 @@ export function GraduateModal({ sourcePath, codeRoot, screen, close, refresh }: 
     <Modal.Content>
       <TextInput accessibilityLabel={t("targetName")} autoFocus value={name} onChangeText={val => { if (isMounted() && !closedRef.current) setName(val); }} returnKeyType="done"
         style={{ minHeight: 44, padding: 10, fontSize: 16, color: colors.foreground, backgroundColor: colors.surface1,
-          borderColor: colors.border, borderWidth: 1, borderRadius: 8 }}
+          borderColor: colors.border, borderWidth: 1, borderRadius: 8, outlineWidth: 0, outlineColor: "transparent" }}
         onSubmitEditing={screen.layout.platform === "ios" ? confirm : undefined} />
       <Text selectable style={{ color: colors.foregroundMuted }}>{sourcePath} → {codeRoot.replace(/\/$/, "")}/{name}</Text>
       <Button colors={colors} disabled={busy || !name.trim()} label={t("graduate")} onPress={confirm} />

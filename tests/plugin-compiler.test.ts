@@ -34,38 +34,92 @@ interface RegisteredSlot {
   onSelect?(ctx: object): Promise<void>;
 }
 
-function createSmokeHostStubs(
+async function createSmokeHostStubs(
   translations: Record<string, unknown>,
   runtime: { resolve(text: unknown, locale?: string): string },
   onRpcCall: () => void,
+  getLocale = () => "en",
 ) {
+  const { space, session, THEME } = await import("./workbench-harness.ts");
+  const workspace = space("main", { hostId: "host-a" });
+  const root = session("Parent task", workspace);
+  const child = session("Nested task", workspace, { parentAgent: root.ref, status: "running" });
   const harness = createInMemoryReact();
   const sdkStub = {
     ...translations,
     useTranslation: (messages: { message(key: string): unknown }) => ({
-      locale: "en",
-      t: (key: string) => runtime.resolve(messages.message(key), "en"),
+      locale: getLocale(),
+      t: (key: string) => runtime.resolve(messages.message(key), getLocale()),
     }),
     useHosts: () => [{ serverId: "host-a", label: "Local", status: "online" }],
     useProjects: () => [],
-    useWorkspaces: () => [],
-    useAgents: () => [],
+    useWorkspaces: () => [workspace.ref],
+    useAgents: () => [root.ref, child.ref],
     useProject: () => null,
-    useWorkspace: () => null,
-    useAgent: () => null,
-    usePaseo: () => ({ hosts: { list: async () => ({ self: { serverId: "host-a", label: "Local" }, hosts: [] }) } }),
-    getPaseoClient: () => ({ projects: { list: async () => ({ projects: [] }) } }),
+    useWorkspace: () => workspace,
+    useAgent: (ref: { key: string }) => [root, child].find(a => a.ref.key === ref.key),
+    useWorkspaceLayout: () => ({ open() {} }),
+    openExternalUrl: async () => {},
+    usePaseo: () => ({ hosts: { list: onRpcCall } }),
+    getPaseoClient: onRpcCall,
     useSettings: () => ({ status: "loading", saving: false, saveError: null, save: async () => false }),
-    useRpc: () => async () => {
+    useRpc: () => {
       onRpcCall();
-      throw new Error("unexpected rpc during collapsed smoke mount");
+      throw new Error("unexpected RPC during smoke mount");
     },
   };
-  return { harness, sdkStub };
+  const Modal = Object.assign((p: HostProps) => harness.jsxRuntime.jsx("Modal", p), { Content: "Modal.Content" });
+  const modules: Record<string, unknown> = {
+    "@getpaseo/plugin/client": sdkStub,
+    react: harness.react,
+    "react/jsx-runtime": harness.jsxRuntime,
+    "react-native": { View: "View", Text: "Text", Pressable: "Pressable", ScrollView: "ScrollView" },
+    "@getpaseo/plugin/client/ui": {
+      Modal, ScrollView: "ScrollView", TextInput: "TextInput", Icon: "Icon", ComposerPill: "ComposerPill",
+      SidebarRow: "SidebarRow", useToast: () => ({ show() {}, error: assert.fail }),
+    },
+  };
+  return { harness, modules, theme: THEME };
+}
+
+async function assertSmokeWorkbench(
+  host: Awaited<ReturnType<typeof createSmokeHostStubs>>, slots: ReadonlyMap<string, RegisteredSlot>,
+) {
+  const { harness, theme } = host;
+  const screens: unknown[] = [];
+  let popover: unknown;
+  const props = {
+    theme, layout: { compact: false, platform: "web" }, host: { id: "host-a" },
+    workspaceId: "main", agentId: "Parent task", close() {},
+    openScreen: (value: object) => screens.push({ ...value }),
+    openPopover: (component: unknown) => { popover = component; },
+  };
+  const mount = (component: unknown) => harness.mount(() => harness.react.createElement(component as never, props));
+  await slots.get("addCommandCenterItem/board")!.onSelect!(props);
+  assert.deepEqual(screens, [{ screenId: "board" }]);
+  const board = mount(slots.get("addScreen/board")!.Component);
+  await board.settle();
+  assert.ok(board.findButtonExact("Open Parent task"));
+  assert.ok(board.findButtonExact("Open Nested task"));
+  assert.doesNotMatch(board.readText(), /Work and cleanup board/);
+  board.unmount();
+  const pill = mount(slots.get("addComposerPillItem/topic-progress")!.Component);
+  await pill.settle();
+  const button = pill.root.findAllByType("ComposerPill")[0]!;
+  assert.match(String(button.props.title), /Parent task.*Subtasks 0\/1/);
+  (button.props.onPress as () => void)();
+  assert.equal(typeof popover, "function");
+  const panel = mount(popover);
+  await panel.settle();
+  assert.ok(panel.findButtonExact("Split Nested task"));
+  assert.ok(panel.findButtonExact("Archive topic"));
+  panel.unmount();
+  pill.unmount();
 }
 
 async function assertSmokeSidebarMount(params: {
   readonly harness: ReturnType<typeof createInMemoryReact>;
+  readonly theme: object;
   readonly sidebarSlot: RegisteredSlot;
   readonly events: string[];
   readonly openedScreens: unknown[];
@@ -75,13 +129,7 @@ async function assertSmokeSidebarMount(params: {
   assert.ok(typeof sidebarSlot.Component === "function");
   const ui = harness.mount(() =>
     harness.react.createElement(sidebarSlot.Component as never, {
-      theme: {
-        colors: {
-          surface0: "#111", surface1: "#222", surface2: "#333", border: "#444",
-          foreground: "#eee", foregroundMuted: "#aaa", accent: "#96c", accentForeground: "#fff",
-          statusSuccess: "#0a0", statusWarning: "#fa0", statusDanger: "#f00",
-        },
-      },
+      theme: params.theme,
       layout: { compact: false, platform: "web" },
       active: { workspace: null, agent: null },
       navigation: { openWorkspace() {}, openAgent() {} },
@@ -91,13 +139,17 @@ async function assertSmokeSidebarMount(params: {
   await ui.settle();
 
   const text = ui.readText();
-  assert.match(text, /任务树/, "compiled clientBundle must render WorkspaceSidebar title");
-  assert.match(text, /显示偏好/, "compiled clientBundle must render display preferences button");
-  assert.match(text, /Try/, "compiled clientBundle must render Try shortcut button");
+  assert.match(text, /Workspace/, "compiled clientBundle must render WorkspaceSidebar title");
+  assert.ok(ui.findButtonExact("Display preferences"), "compiled clientBundle must render display preferences button");
+  assert.ok(ui.findButtonExact("Try"), "compiled clientBundle must render Try shortcut button");
   assert.equal(getRpcCalls(), 0, "collapsed compiled WorkspaceSidebar must make 0 useRpc calls");
   assert.deepEqual(events, []);
   assert.deepEqual(openedScreens, []);
 
+  const board = ui.findButtonExact("Work board")!;
+  (board.props.onPress as () => void)();
+  assert.deepEqual(events.splice(0), ["dismiss", "openScreen:board"]);
+  assert.deepEqual(openedScreens.splice(0), [{ screenId: "board" }]);
   const tryBtn = ui.findButtonExact("Try");
   assert.ok(tryBtn, "compiled clientBundle must expose top-bar Try Pressable");
   (tryBtn.props.onPress as () => void)();
@@ -148,6 +200,7 @@ async function verifyClientBundle(bundle: string) {
       openedScreens.push(input);
     },
     addScreen: registry("addScreen"),
+    addComposerPillItem: registry("addComposerPillItem"),
     addSettingsScreen: registry("addSettingsScreen"),
     addSidebarItem: registry("addSidebarItem", legacySidebarItems),
     addSidebarHeaderItem: registry("addSidebarHeaderItem", legacySidebarItems),
@@ -165,30 +218,25 @@ async function verifyClientBundle(bundle: string) {
     added.length = removed.length = 0;
     slots.clear();
 
-    const { harness, sdkStub } = createSmokeHostStubs(translations, runtime, () => { rpcCalls += 1; });
-    const Modal = Object.assign((p: HostProps) => harness.jsxRuntime.jsx("Modal", p), { Content: "Modal.Content" });
+    const host = await createSmokeHostStubs(translations, runtime, () => { rpcCalls += 1; });
     const factory = globalThis.eval(bundle) as (req: (name: string) => unknown) => {
       default(c: typeof client): () => Promise<void>;
     };
     const { default: contribute } = factory((name: string) => {
       assert.ok(ALLOWED_EXTERNAL_SPECIFIERS.has(name), `disallowed external specifier in clientBundle: ${name}`);
-      if (name === "@getpaseo/plugin/client") return sdkStub;
-      if (name === "react") return harness.react;
-      if (name === "react/jsx-runtime") return harness.jsxRuntime;
-      if (name === "react-native") return { View: "View", Text: "Text", Pressable: "Pressable", ScrollView: "ScrollView" };
-      if (name === "@getpaseo/plugin/client/ui") {
-        return { Modal, ScrollView: "ScrollView", TextInput: "TextInput", SidebarRow: "SidebarRow", useToast: () => ({ show() {} }) };
-      }
-      return runtimeRequire(name);
+      return host.modules[name] ?? runtimeRequire(name);
     });
 
     const dispose = contribute(client);
     assert.deepEqual(added, [
       "addScreen/try",
+      "addScreen/board",
+      "addComposerPillItem/topic-progress",
       "addSidebarHeaderItem/launcher",
       "addSidebarView/paseo-workspace",
       "addSettingsScreen/settings",
       "addCommandCenterItem/open",
+      "addCommandCenterItem/board",
       "addCommandCenterItem/graduate",
       "addCommandCenterItem/stow",
       "addSlashCommand/try",
@@ -199,7 +247,9 @@ async function verifyClientBundle(bundle: string) {
     assert.equal(translations.isPluginMessage(sidebarSlot.title), true);
     assert.equal(runtime.resolve(translations.requirePluginText(sidebarSlot.title), "en"), "Workspace");
     assert.equal(runtime.resolve(translations.requirePluginText(sidebarSlot.title), "zh-CN"), "工作台");
-    await assertSmokeSidebarMount({ harness, sidebarSlot, events, openedScreens, getRpcCalls: () => rpcCalls });
+    await assertSmokeSidebarMount({ ...host, sidebarSlot, events, openedScreens, getRpcCalls: () => rpcCalls });
+    await assertSmokeWorkbench(host, slots);
+    assert.equal(rpcCalls, 0);
 
     await dispose();
     assert.deepEqual(removed, added.slice().reverse());
@@ -261,16 +311,6 @@ const intlVariants = [
   },
 ];
 
-type Slot = {
-  id?: string;
-  name?: string;
-  title?: unknown;
-  description?: unknown;
-  argumentHint?: unknown;
-  Component?: (props: object) => { props: { children?: unknown } };
-  onSelect?(ctx: object): Promise<void>;
-};
-
 const globalSnapshot = (context: Context) => runInContext(`(() => {
   const out = new Map();
   for (const key of Reflect.ownKeys(globalThis)) {
@@ -297,43 +337,21 @@ for (const variant of intlVariants) test("client bundle runs with " + variant.na
   }`, context) as (real: unknown) => unknown)(translations.defineTranslations);
   let locale = "en";
   const runtime = new translations.PluginTranslationRuntime({ getLocale: () => locale, subscribe: () => () => {} });
-  const react = {
-    useState: (value: unknown) => [typeof value === "function" ? (value as () => unknown)() : value, () => {}],
-    useReducer: (_r: unknown, value: unknown) => [value, () => {}],
-    useRef: (current: unknown) => ({ current }),
-    useEffect() {},
-    useLayoutEffect() {},
-    useCallback: (fn: unknown) => fn,
-  };
-  const jsx = (type: unknown, props: object) => ({ type, props });
-  const sdk = {
-    ...translations,
-    defineTranslations: realmDefine,
-    useTranslation: (messages: { message(key: string): unknown }) => ({
-      locale,
-      t: (key: string) => runtime.resolve(messages.message(key), locale),
-    }),
-    useSettings: () => ({ status: "loading", saving: false, saveError: null, save: async () => false }),
-    useRpc: () => async () => { throw new Error("offline"); },
-  };
+  const host = await createSmokeHostStubs({ ...translations, defineTranslations: realmDefine }, runtime, assert.fail, () => locale);
   const factory = runInContext(clientBundle, context) as (require: (name: string) => unknown) => {
     default(client: object): () => Promise<void>;
   };
-  const { default: contribute } = factory(name =>
-    name === "@getpaseo/plugin/client"
-      ? sdk
-      : name === "react"
-        ? react
-        : name === "react/jsx-runtime"
-          ? { jsx, jsxs: jsx, Fragment: "Fragment" }
-          : name === "react-native" || name === "@getpaseo/plugin/client/ui"
-            ? {}
-            : runtimeRequire(name),
-  );
+  const { default: contribute } = factory(name => host.modules[name] ?? runtimeRequire(name));
+  function readSettings(component: unknown) {
+    const ui = host.harness.mount(() => host.harness.react.createElement(component as never, { theme: host.theme }));
+    const text = ui.readText();
+    ui.unmount();
+    return text;
+  }
   try {
     for (const round of [1, 2]) {
-      const slots = new Map<string, Slot>();
-      const register = (method: string) => (slot: Slot) => {
+      const slots = new Map<string, RegisteredSlot>();
+      const register = (method: string) => (slot: RegisteredSlot) => {
         const text = method === "addSlashCommand" ? slot.description : slot.title;
         assert.equal(typeof runtime.resolve(translations.requirePluginText(text)), "string");
         if (slot.argumentHint !== undefined) runtime.resolve(translations.requirePluginText(slot.argumentHint));
@@ -345,16 +363,19 @@ for (const variant of intlVariants) test("client bundle runs with " + variant.na
         i18n: runtime,
         openScreen() {},
         ...Object.fromEntries(
-          ["addScreen", "addSidebarHeaderItem", "addSidebarView", "addSettingsScreen", "addCommandCenterItem", "addSlashCommand"]
+          ["addScreen", "addComposerPillItem", "addSidebarHeaderItem", "addSidebarView", "addSettingsScreen", "addCommandCenterItem", "addSlashCommand"]
             .map(method => [method, register(method)]),
         ),
       };
       const dispose = contribute(client);
       assert.equal(runtime.resolve(slots.get("addScreen/try")!.title), "Paseo Try");
+      assert.equal(runtime.resolve(slots.get("addScreen/board")!.title), "Work and cleanup board");
+      assert.equal(runtime.resolve(slots.get("addComposerPillItem/topic-progress")!.title), "Topic progress");
       assert.equal(runtime.resolve(slots.get("addSidebarView/paseo-workspace")!.title), "Workspace");
       if (variant.sdk) {
         assert.equal(runtime.resolve(slots.get("addSidebarView/paseo-workspace")!.title, "zh-CN"), "工作台");
       }
+      await assertSmokeWorkbench(host, slots);
       const settings = slots.get("addSettingsScreen/settings")!.Component!;
       const stow = slots.get("addCommandCenterItem/stow")!;
       const locales: [string, string, string][] = [
@@ -364,7 +385,7 @@ for (const variant of intlVariants) test("client bundle runs with " + variant.na
       if (!variant.sdk) locales.push(["zh_CN", "正在加载…", "请先结束活跃会话。"]);
       for (const [next, loading, blocked] of locales) {
         locale = next;
-        assert.equal(settings({ theme: { colors: {} } }).props.children, loading, "useText() in " + next + " (round " + round + ")");
+        assert.equal(readSettings(settings), loading, "useText() in " + next + " (round " + round + ")");
         const error = await stow.onSelect!({
           workspace: { directory: "/fixture/x" },
           openScreen() {},
@@ -375,7 +396,7 @@ for (const variant of intlVariants) test("client bundle runs with " + variant.na
       await dispose();
       assert.equal(slots.size, 0);
       locale = "zh-CN";
-      if (!variant.sdk) assert.equal(settings({ theme: { colors: {} } }).props.children, "Loading…", "disposal unbinds the locale");
+      if (!variant.sdk) assert.equal(readSettings(settings), "Loading…", "disposal unbinds the locale");
       locale = "en";
     }
   } finally {

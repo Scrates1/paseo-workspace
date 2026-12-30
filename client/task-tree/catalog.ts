@@ -1,3 +1,4 @@
+import type { Translate } from "../i18n.ts";
 import type { PluginHostSummary } from "@getpaseo/plugin/client";
 import { placement } from "./preferences.ts";
 import type {
@@ -33,6 +34,7 @@ export function catalog(
   projects: Iterable<TaskProjectSnapshot>,
   spaces: ReadonlyMap<string, TaskWorkspaceSnapshot>,
   agents: readonly TaskAgentSnapshot[],
+  t: Translate,
 ): TaskCatalogOptions {
   const machines = new Map<string, string>();
   const repos = new Map<string, string>();
@@ -40,7 +42,7 @@ export function catalog(
 
   function registerMachine(host?: string, label?: string): void {
     if (host && !machines.has(host)) {
-      machines.set(host, label && label !== host ? label : "主机 " + (machines.size + 1));
+      machines.set(host, label && label !== host ? label : t("host") + " " + (machines.size + 1));
     }
   }
 
@@ -49,7 +51,7 @@ export function catalog(
     registerMachine(p.hostId);
     repos.set(
       placement(p.hostId, p.ref.id),
-      p.displayName || basename(p.rootPath) || "未命名项目",
+      p.displayName || basename(p.rootPath) || t("unnamedProject"),
     );
   }
   for (const w of spaces.values()) {
@@ -58,11 +60,11 @@ export function catalog(
     if (w.projectId) {
       const key = placement(host, w.projectId);
       if (!repos.has(key)) {
-        repos.set(key, w.projectDisplayName || basename(w.projectRootPath) || w.name || "未命名项目");
+        repos.set(key, w.projectDisplayName || basename(w.projectRootPath) || w.name || t("unnamedProject"));
       }
     }
     for (const name of w.labels ?? []) tags.set(normalizeTag(name), name);
-    if (!w.labels?.length) tags.set("", "无标签");
+    if (!w.labels?.length) tags.set("", t("noLabels"));
   }
   for (const a of agents) registerMachine(a.hostId ?? a.ref.hostId);
   return { machines, repos, tags };
@@ -91,6 +93,7 @@ export function projection(
   spaces: ReadonlyMap<string, TaskWorkspaceSnapshot>,
   prefs: TaskPreferences,
   shared: ReadonlyMap<string, string> | null,
+  t: Translate,
 ): {
   readonly selections: TaskSelections;
   describe(item: TaskAgentSnapshot | TaskWorkspaceSnapshot): TaskItemDescription;
@@ -128,8 +131,8 @@ export function projection(
       w,
       host,
       key,
-      machine: machines.get(host) || "未知主机",
-      repo: (key ? repos.get(key) : undefined) || basename(cwd) || "未知项目",
+      machine: machines.get(host) || t("unknownHost"),
+      repo: (key ? repos.get(key) : undefined) || basename(cwd) || t("unknownProject"),
       visible:
         shared !== null
         && (hostFilters.size === 0 || hostFilters.has(host))

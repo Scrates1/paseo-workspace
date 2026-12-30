@@ -8,15 +8,6 @@ import type {
 } from "./types.ts";
 
 // Native sidebar order. Collapsing several signals uses a different priority.
-export const statusLabels: Readonly<Record<TaskGroupBucket, string>> = {
-  pinned: "已置顶",
-  needs_input: "需要输入",
-  failed: "失败",
-  attention: "待查看",
-  running: "运行中",
-  done: "已完成",
-};
-
 export const statusOrder: readonly TaskGroupBucket[] = [
   "pinned",
   "needs_input",
@@ -55,8 +46,12 @@ export function isBusy(a: TaskAgentSnapshot): boolean {
   );
 }
 
-export function agentBucket(a: TaskAgentSnapshot): TaskBucket {
-  if ((a.pendingPermissionCount ?? 0) > 0 || a.attentionReason === "permission") {
+function needsInput(a: TaskAgentSnapshot): boolean {
+  return (a.pendingPermissionCount ?? 0) > 0 || a.attentionReason === "permission";
+}
+
+export function agentBucket(a: TaskAgentSnapshot, hasAttachedParent = false): TaskBucket {
+  if (needsInput(a)) {
     return "needs_input";
   }
   if (a.requiresAttention === true && a.attentionReason === "error") {
@@ -65,7 +60,8 @@ export function agentBucket(a: TaskAgentSnapshot): TaskBucket {
   if (isBusy(a)) {
     return "running";
   }
-  if (a.requiresAttention) {
+  if (a.requiresAttention && !(hasAttachedParent && a.attentionReason === "finished"
+    && (a.status === "idle" || a.status === "closed"))) {
     return "attention";
   }
   // An error notification clears when read, even before the next turn.
@@ -74,22 +70,37 @@ export function agentBucket(a: TaskAgentSnapshot): TaskBucket {
     : "attention";
 }
 
-// Only used for incomplete workspace snapshots on the workspace page.
-export function workspaceActivity(agents: readonly TaskAgentSnapshot[]): Map<string, TaskBucket> {
-  const activity = new Map<string, TaskBucket>();
-  for (const a of agents) {
-    const key = a.workspace?.key;
-    if (key && !a.background) {
-      activity.set(key, aggregate(activity.get(key) ?? "done", agentBucket(a)));
-    }
+export function agentRisk(a: TaskAgentSnapshot, attached = false): TaskBucket {
+  if (isBusy(a)) return "running";
+  if (a.status === "error" || a.attentionReason === "error" || needsInput(a)) return "attention";
+  if (a.background) return "done";
+  return agentBucket(a, attached) === "done" ? "done" : "attention";
+}
+
+// A cross-workspace child can be the daemon's local root. Ignore its
+// completion echo only when no resident still needs review.
+export function workspaceBucket(
+  w: TaskWorkspaceSnapshot, residents: readonly TaskAgentSnapshot[], attached: ReadonlySet<string>,
+): TaskBucket {
+  if (w.archivingAt) return "running";
+  const bucket = sidebarStatus(w).bucket;
+  if (bucket !== "attention" || (w.indicator !== "attention" && w.status !== "attention")) return bucket;
+  const local = new Set(residents.filter(a => !a.background).map(a => a.ref.key));
+  let finished = false;
+  for (const a of residents) {
+    if (a.background) continue;
+    const child = attached.has(a.ref.key);
+    const state = agentBucket(a, child);
+    if (state === "attention") return bucket;
+    const localRoot = child && a.parentAgent && !local.has(a.parentAgent.key);
+    if (localRoot && a.requiresAttention && a.attentionReason === "finished" && state === "done") finished = true;
   }
-  return activity;
+  return finished ? "done" : bucket;
 }
 
 export function sidebarStatus(
   w: TaskWorkspaceSnapshot | null | undefined,
   tree?: TaskTreeNode | null,
-  activity?: ReadonlyMap<string, TaskBucket> | null,
 ): TaskSidebarStatus {
   const native = isTaskBucket(w?.indicator)
     ? w.indicator
@@ -100,6 +111,6 @@ export function sidebarStatus(
   // agent signals to a task, and only the root workspace can pin it.
   const bucket: TaskBucket = tree
     ? aggregate(native ?? "done", tree.bucket)
-    : (native ?? (w?.ref?.key ? activity?.get(w.ref.key) : undefined) ?? "attention");
+    : (native ?? "attention");
   return { bucket, group: w?.pinnedAt ? "pinned" : bucket };
 }

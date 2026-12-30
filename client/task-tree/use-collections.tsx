@@ -62,6 +62,7 @@ export function useSidebarCollections() {
   const projects = useCollection(useProjects(), ProjectWatcher);
   const spaces = useCollection(useWorkspaces({ orderBy: "name" }), WorkspaceWatcher);
   const sessions = useCollection(useAgents(), AgentWatcher);
-  const agents = [...sessions.data.values()].filter(a => !a.background);
-  return { projects, spaces, sessions, agents };
+  const allAgents = [...sessions.data.values()];
+  const agents = allAgents.filter(a => !a.background);
+  return { projects, spaces, sessions, agents, allAgents };
 }

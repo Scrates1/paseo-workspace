@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useText, type Translate } from "../i18n.ts";
 import { getPaseoClient, type PluginHostSummary } from "@getpaseo/plugin/client";
 import {
   readWebStorageJson,
@@ -28,7 +29,8 @@ const DEFAULTS: TaskPreferenceFields = {
   branch: false,
   labels: true,
   time: true,
-  diff: false,
+  diff: true,
+  flatWorkspace: false,
   showBackground: false,
   hostFilters: [],
   projectFilters: [],
@@ -64,6 +66,7 @@ function pickPreferences(value: unknown, native = false): TaskPreferenceOverride
     labels?: boolean;
     time?: boolean;
     diff?: boolean;
+    flatWorkspace?: boolean;
     showBackground?: boolean;
     hostFilters?: readonly string[];
     projectFilters?: readonly string[];
@@ -78,6 +81,7 @@ function pickPreferences(value: unknown, native = false): TaskPreferenceOverride
   if (typeof value.branch === "boolean") result.branch = value.branch;
   if (typeof value.labels === "boolean") result.labels = value.labels;
   if (typeof value.time === "boolean") result.time = value.time;
+  if (!native && typeof value.flatWorkspace === "boolean") result.flatWorkspace = value.flatWorkspace;
   if (typeof value.diff === "boolean") result.diff = value.diff;
   if (typeof value.showBackground === "boolean") result.showBackground = value.showBackground;
   if (isStringArray(value.hostFilters)) result.hostFilters = value.hostFilters;
@@ -116,21 +120,22 @@ function readNativeFields(platform: WebPlatform): TaskPreferenceOverrides {
   );
 }
 
-function buildPreferenceNote(native: TaskPreferenceOverrides, over: TaskPreferenceOverrides, memory: boolean): string {
+function buildPreferenceNote(native: TaskPreferenceOverrides, over: TaskPreferenceOverrides, memory: boolean, t: Translate): string {
   const nativeKeys = Object.keys(native);
   const source = nativeKeys.length === 0
-    ? "原生偏好不可读或未设置"
+    ? t("nativeMissing")
     : !("groupMode" in native) || !("title" in native || "host" in native || "time" in native)
-      ? "部分跟随原生"
-      : "跟随原生";
+      ? t("nativePartial")
+      : t("nativeFollow");
   return (
     source
-    + (Object.keys(over).length > 0 ? " · 有自定义项" : "")
-    + (memory ? " · 仅本次" : "")
+    + (Object.keys(over).length > 0 ? " · " + t("customized") : "")
+    + (memory ? " · " + t("thisSession") : "")
   );
 }
 
 export function usePreferences(platform: WebPlatform): TaskPreferenceState {
+  const { t } = useText();
   const [native, setNative] = useState<TaskPreferenceOverrides>(() => readNativeFields(platform));
   const [over, setOver] = useState<TaskPreferenceOverrides>(() =>
     pickPreferences(readWebStorageJson(platform, TASK_TREE_DISPLAY_KEY)),
@@ -165,7 +170,7 @@ export function usePreferences(platform: WebPlatform): TaskPreferenceState {
     change,
     over,
     nativeProjects: over.projectFilters ? [] : (native.projectFilters ?? []),
-    note: buildPreferenceNote(native, over, memory),
+    note: buildPreferenceNote(native, over, memory, t),
   };
 }
 

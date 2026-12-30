@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
-import { join } from "node:path";
+import { assertFixedIcons, registerWorkbenchHost, session, space, THEME } from "./workbench-harness.ts";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { createInMemoryReact, type HostProps } from "./in-memory-react.ts";
-import { runtimeApp } from "./setup.ts";
+import type { AgentRef, WorkspaceRef } from "@getpaseo/plugin/client";
+import type { TaskAgentSnapshot, TaskWorkspaceSnapshot } from "../client/task-tree/types.ts";
 
 const { trySettings } = await import("../shared/settings.ts");
 const harness = createInMemoryReact();
 
+let rpcHookCalls = 0;
 const rpcCalls: { name: string; input: HostProps }[] = [];
 const rpcHandlers: Record<string, (input: HostProps) => unknown> = {};
 const remoteBorrows: string[] = [];
@@ -28,6 +27,8 @@ let settingsState = {
 };
 
 const rpcBindings = new Map<string, (input: unknown) => Promise<unknown>>();
+let spaces: TaskWorkspaceSnapshot[] = [];
+let sessions: TaskAgentSnapshot[] = [];
 const sdkModule: Record<string, unknown> = {
   useHosts: () => currentHosts,
   usePaseo: () => currentPaseo,
@@ -51,6 +52,7 @@ const sdkModule: Record<string, unknown> = {
   },
   useSettings: () => settingsState,
   useRpc(contract: { name: string; input: { parse(v: unknown): HostProps } }) {
+    rpcHookCalls += 1;
     if (!rpcBindings.has(contract.name)) {
       rpcBindings.set(contract.name, async (input: unknown) => {
         const parsed = contract.input.parse(input);
@@ -63,11 +65,11 @@ const sdkModule: Record<string, unknown> = {
     return rpcBindings.get(contract.name)!;
   },
   useProjects: () => [],
-  useWorkspaces: () => [],
-  useAgents: () => [],
+  useWorkspaces: () => spaces.map(w => w.ref),
+  useAgents: () => sessions.map(a => a.ref),
   useProject: () => null,
-  useWorkspace: () => null,
-  useAgent: () => null,
+  useWorkspace: (ref: WorkspaceRef) => spaces.find(w => w.ref === ref),
+  useAgent: (ref: AgentRef) => sessions.find(a => a.ref === ref),
   defineTranslations: (def: { resources: { en: Record<string, string>; "zh-CN": Record<string, string> } }) => ({
     ...def,
     message: (key: string) => def.resources.en[key],
@@ -88,56 +90,13 @@ const modules: Record<string, Record<string, unknown>> = {
     Modal,
     ScrollView: "ScrollView",
     TextInput: "TextInput",
-    SidebarRow: "SidebarRow",
-    useToast: () => ({ show: (msg: string) => toastLog.push(msg) }),
+    Icon: "Icon", SidebarRow: "SidebarRow",
+    useToast: () => ({ show: (msg: string) => toastLog.push(msg), error: (msg: string) => toastLog.push("Error: " + msg) }),
   },
 };
-Object.assign(globalThis, { wsSidebarTestModules: modules });
-
-const { loadEsbuild } = await import(
-  join(runtimeApp, "node_modules/@getpaseo/server/dist/server/server/plugins/compiler-esbuild.js"),
-);
-const esbuild = loadEsbuild();
-
-registerHooks({
-  resolve(specifier, context, next) {
-    const store = (globalThis as unknown as { wsSidebarTestModules: Record<string, Record<string, unknown>> }).wsSidebarTestModules;
-    if (store[specifier]) {
-      const code = Object.keys(store[specifier])
-        .map(k => `export const ${k} = globalThis.wsSidebarTestModules[${JSON.stringify(specifier)}].${k};`)
-        .join("\n");
-      return { url: "data:text/javascript," + encodeURIComponent(code), shortCircuit: true };
-    }
-    return next(specifier, context);
-  },
-  load(url, context, next) {
-    if (!url.endsWith(".tsx")) return next(url, context);
-    const result = esbuild.transformSync(readFileSync(fileURLToPath(url), "utf8"), {
-      loader: "tsx",
-      jsx: "automatic",
-      format: "esm",
-    });
-    return { format: "module", source: result.code, shortCircuit: true };
-  },
-});
+registerWorkbenchHost(modules);
 
 const { WorkspaceSidebar } = await import("../client/workspace-sidebar.tsx");
-
-const THEME = {
-  colors: {
-    surface0: "#111",
-    surface1: "#222",
-    surface2: "#333",
-    border: "#444",
-    foreground: "#eee",
-    foregroundMuted: "#aaa",
-    accent: "#96c",
-    accentForeground: "#fff",
-    statusSuccess: "#0a0",
-    statusWarning: "#fa0",
-    statusDanger: "#f00",
-  },
-};
 
 function makeLocalCatalog(basename: string, idleCandidateCount = 0) {
   return {
@@ -183,6 +142,9 @@ function makeLocalCatalog(basename: string, idleCandidateCount = 0) {
 }
 
 function resetEnv() {
+  spaces = [];
+  sessions = [];
+  rpcHookCalls = 0;
   rpcCalls.length = 0;
   remoteBorrows.length = 0;
   toastLog.length = 0;
@@ -504,6 +466,9 @@ test("I1 regression (paseo swap): switching from ready paseoA to pending paseoB 
   assert.equal(ui.findButtonExact("Go")!.props.disabled, false);
 
   // Clear call counters, then swap from ready paseoA to pending paseoB.
+  spaces = [];
+  sessions = [];
+  rpcHookCalls = 0;
   rpcCalls.length = 0;
   remoteBorrows.length = 0;
   currentPaseo = paseoB;
@@ -555,6 +520,21 @@ test("I2: collapsed 0 RPCs, strict dismiss-before-openScreen order, never openAg
   // Collapsed mount: 0 try.catalog.query RPCs.
   assert.equal(rpcCalls.filter(c => c.name === "try.catalog.query").length, 0);
 
+  assert.equal(rpcHookCalls, 0);
+  assert.equal(remoteBorrows.length, 0);
+  const board = ui.findButtonExact("Work board")!;
+  const toolbar = board.parent!;
+  assert.deepEqual(toolbar.findAllByType("Icon").map(i => i.props.name),
+    ["LayoutDashboard", "Search", "Zap", "SlidersHorizontal"]);
+  assertFixedIcons(ui.root);
+  for (const icon of toolbar.findAllByType("Icon")) {
+    assert.equal(icon.props.size, 15);
+    assert.equal((icon.parent!.parent!.props.style as HostProps).width, 28);
+  }
+  (board.props.onPress as () => void)();
+  assert.deepEqual(events.splice(0), ["dismiss", "openScreen:board"]);
+  assert.deepEqual(openScreens.splice(0), [{ screenId: "board" }]);
+
   // 1. Top-bar Try button executes dismiss() strictly before openScreen({ screenId: "try" }).
   (ui.findButtonExact("Try")!.props.onPress as () => void)();
   ui.render();
@@ -578,6 +558,8 @@ test("I2: collapsed 0 RPCs, strict dismiss-before-openScreen order, never openAg
     },
   };
   const input = ui.root.findAllByType("TextInput")[0]!;
+  assert.equal((input.props.style as HostProps).outlineWidth, 0);
+  assert.equal((input.props.style as HostProps).outlineColor, "transparent");
   (input.props.ref as { current: unknown }).current = fakeInputNode;
   ui.render();
   assert.equal(keydownListeners.size, 1, "web keydown capture listener attached while QuickDrawer is open");
@@ -675,14 +657,14 @@ test("I4: explicit platform prop gating isolates localStorage/window/document st
       }),
     );
     await uiIos.settle();
-    (uiIos.findButtonExact("显示偏好")!.props.onPress as () => void)();
+    (uiIos.findButtonExact("Display preferences")!.props.onPress as () => void)();
     uiIos.render();
-    (uiIos.findButtonExact("显示后台工作区")!.props.onPress as () => void)();
+    (uiIos.findButtonExact("Show background workspaces")!.props.onPress as () => void)();
     uiIos.render();
     assert.equal(storageReads, 0);
     assert.equal(storageWrites, 0);
     assert.equal(windowListeners.size, 0);
-    assert.match(uiIos.readText(), /仅本次/);
+    assert.match(uiIos.readText(), /This session only/);
     uiIos.unmount();
 
     // 3. layout.platform: "web" -> reads storage, registers window/document listeners, and cleans them up on unmount.
@@ -699,9 +681,9 @@ test("I4: explicit platform prop gating isolates localStorage/window/document st
     await uiWeb.settle();
     assert.ok(storageReads > 0);
     assert.equal(windowListeners.size, 3);
-    (uiWeb.findButtonExact("显示偏好")!.props.onPress as () => void)();
+    (uiWeb.findButtonExact("Display preferences")!.props.onPress as () => void)();
     uiWeb.render();
-    (uiWeb.findButtonExact("显示后台工作区")!.props.onPress as () => void)();
+    (uiWeb.findButtonExact("Show background workspaces")!.props.onPress as () => void)();
     uiWeb.render();
     assert.ok(storageWrites > 0);
     uiWeb.unmount();
@@ -714,4 +696,256 @@ test("I4: explicit platform prop gating isolates localStorage/window/document st
     if (origDocument) Object.defineProperty(globalThis, "document", origDocument);
     else delete (globalThis as { document?: unknown }).document;
   }
+});
+
+async function mountWorkbench(workspaces: TaskWorkspaceSnapshot[], agents: TaskAgentSnapshot[], compact = false) {
+  resetEnv();
+  spaces = workspaces;
+  sessions = agents;
+  const calls: string[] = [];
+  const api = {
+    hosts: { list: async () => { throw new Error("unexpected host lookup"); } },
+    workspaces: {
+      ref: (ref: WorkspaceRef) => ({
+        archive: async () => {
+          calls.push("archive " + ref.id);
+          return { workspaceId: ref.id, archivedAt: "now", error: null };
+        },
+        setPinned: async (value: boolean) => {
+          calls.push("pin " + ref.id + " " + value);
+          const pinnedAt = value ? "now" : null;
+          spaces = spaces.map(w => w.ref.key === ref.key ? { ...w, pinnedAt } : w);
+          return { pinnedAt };
+        },
+      }),
+    },
+    agents: {
+      ref: (ref: AgentRef) => ({ archive: async () => {
+        calls.push("session " + ref.id);
+        return { archivedAt: "now" };
+      } }),
+    },
+  };
+  currentPaseo = api;
+  const ui = harness.mount(() => harness.react.createElement(WorkspaceSidebar as never, {
+    theme: THEME, layout: { compact, platform: "web" }, active: { agent: null, workspace: null },
+    navigation: {
+      openAgent: (ref: AgentRef) => calls.push("open agent " + ref.id),
+      openWorkspace: (ref: WorkspaceRef) => calls.push("open workspace " + ref.id),
+    },
+    dismiss() {}, openScreen() {},
+  }));
+  await ui.settle();
+  assert.equal(rpcHookCalls, 0);
+  assert.deepEqual(remoteBorrows, []);
+  assert.deepEqual(calls, []);
+  const press = async (label: string) => {
+    const node = ui.findButtonExact(label);
+    assert(node, "missing " + label + " in " + ui.readText().slice(0, 450));
+    (node.props.onPress as () => void)();
+    ui.render();
+    await ui.settle();
+  };
+  return { ui, calls, press, api };
+}
+
+test("unified rows include 49 empty worktrees, one nested session and its separately actionable worktree", async () => {
+  const base = space("primary", { kind: "directory" });
+  const parent = session("Parent task", base, { status: "running" });
+  const branch = space("topic-branch", { parentWorkspace: base.ref, branch: "feat/related" });
+  const child = session("Inspect code", branch, { parentAgent: parent.ref });
+  const shells = Array.from({ length: 49 }, (_, i) => space("empty-" + i));
+  const { ui, calls, press } = await mountWorkbench([base, branch, ...shells], [parent, child]);
+  assert.equal(ui.findButtonPrefix("Open workspace empty-"), undefined);
+  assert.equal(ui.findButtonPrefix("Open Inspect code"), undefined);
+  const finished = ui.findButtonExact("Expand group Finished")!;
+  assert.match(finished.textContent(), /49/);
+  assert.equal(finished.parent, ui.findButtonExact("Archive finished")!.parent);
+  await press("Expand group Finished");
+  const rows = ui.root.findAllByType("Pressable").filter(p => String(p.props.accessibilityLabel).startsWith("Open workspace empty-"));
+  assert.equal(rows.length, 49);
+  await press("Expand Parent task");
+  assertFixedIcons(ui.root);
+  const agent = ui.findButtonPrefix("Open Inspect code")!;
+  assert.match(agent.textContent(), /related/);
+  assert.equal(agent.findAllByType("Icon")[0]?.props.name, "Bot");
+  const worktree = ui.findButtonPrefix("Open workspace topic-branch")!;
+  assert.equal(worktree.findAllByType("Icon")[0]?.props.name, "GitBranch");
+  await press(String(worktree.props.accessibilityLabel));
+  await press("Archive this worktree topic-branch");
+  assert.deepEqual(calls, ["open workspace topic-branch", "archive topic-branch"]);
+  assert.equal(toastLog.at(-1), "Archived 1 workspace");
+  ui.unmount();
+});
+
+test("compact child sessions use the available width without repeating their workspace changes", async () => {
+  const base = space("primary", { kind: "directory", diffStat: { additions: 11, deletions: 7 } });
+  const parent = session("Main task", base, { status: "running" });
+  const child = session("Check layout", base, { parentAgent: parent.ref });
+  const { ui, press } = await mountWorkbench([base], [parent, child], true);
+  await press("Expand Main task");
+  const badge = ui.findButtonExact("Work board")!.parent!.findAllByType("Text").find(t => t.textContent() === "1")!;
+  assert.equal((badge.props.style as HostProps).color, THEME.colors.foreground);
+  assert.equal((badge.parent!.props.style as HostProps).backgroundColor, THEME.colors.surface2);
+  const main = ui.findButtonPrefix("Open Main task")!;
+  const summary = main.findAllByType("Text").find(t => t.textContent().startsWith("1/2"))!;
+  assert.equal((summary.props.style as HostProps).color, THEME.colors.foreground);
+  assert.match(main.textContent(), /\+11.*−7/);
+  const nested = ui.findButtonPrefix("Open Check layout")!;
+  assert.equal(nested.parent!.children.at(-1), nested);
+  assert.doesNotMatch(nested.textContent(), /\+11|−7/);
+  assertFixedIcons(ui.root);
+  ui.unmount();
+});
+
+test("finished group separates dirty and clean targets, keeps the warning visible while folded and supports cancellation", async () => {
+  const dirty = space("changed", { diffStat: { additions: 1200, deletions: 3 } });
+  const { ui, press, calls } = await mountWorkbench([space("clean"), dirty], []);
+  await press("Archive finished");
+  assert.deepEqual(calls, []);
+  assert.match(ui.readText(), /uncommitted changes.*removes the directories/);
+  assertFixedIcons(ui.root);
+  const danger = ui.findButtonExact("Archive all (2)")!;
+  assert.equal((danger.props.style as HostProps).backgroundColor, THEME.colors.surface2);
+  assert.equal((danger.props.style as HostProps).borderColor, THEME.colors.statusDanger);
+  const clean = ui.findButtonExact("Archive clean only (1)")!;
+  assert.equal((clean.props.style as HostProps).borderColor, THEME.colors.accent);
+  for (const button of [clean, danger]) {
+    assert.equal((button.props.style as HostProps).backgroundColor, THEME.colors.surface2);
+    const text = button.findAllByType("Text")[0]!.props.style as HostProps;
+    assert.equal(text.color, THEME.colors.foreground);
+    assert.equal(text.fontWeight, "600");
+  }
+  await press("Cancel");
+  assert.equal(ui.findButtonPrefix("Archive all"), undefined);
+  await press("Archive finished");
+  await press("Archive clean only (1)");
+  assert.deepEqual(calls, ["archive clean"]);
+  await press("Archive finished");
+  await press("Archive all (2)");
+  assert.deepEqual(calls, ["archive clean", "archive changed", "archive clean"]);
+  assert.equal(toastLog.at(-1), "Archived 2 workspaces");
+  await press("Expand group Finished");
+  assert.match(ui.readText(), /\+1\.2k.*−3/);
+  ui.unmount();
+});
+
+test("desktop hover keeps separate action slots stable, toggles pin and archives a clean topic child first", async () => {
+  const base = space("primary", { kind: "directory" });
+  const derived = space("derived", { parentWorkspace: base.ref });
+  const parent = session("Release prep", base);
+  const { ui, calls, press } = await mountWorkbench([derived, base], [parent]);
+  await press("Expand group Finished");
+  const center = ui.findButtonPrefix("Open Release prep")!;
+  const outer = center.parent!;
+  const archive = ui.findButtonExact("Archive topic Release prep")!;
+  assert.equal(outer.children.length, 3);
+  assert.equal(archive.parent!.parent, outer);
+  assert.equal(center.findAllByType("Pressable").length, 1);
+  assert.equal((archive.props.style as HostProps).opacity, 0.65);
+  assert.equal((archive.parent!.props.style as HostProps).width, 50);
+  (outer.props.onHoverIn as () => void)();
+  ui.render();
+  assert.equal((ui.findButtonExact("Pin workspace Release prep")!.parent!.props.style as HostProps).width, 50);
+  await press("Pin workspace Release prep");
+  await press("Unpin workspace Release prep");
+  await press("Archive topic Release prep");
+  assert.deepEqual(calls, ["pin primary true", "pin primary false", "archive derived", "archive primary"]);
+  ui.unmount();
+});
+
+test("compact risk confirmation is exclusive, checks live state and blocks all offline calls", async () => {
+  const base = space("primary", { kind: "directory" });
+  const active = session("Active work", base);
+  const hidden = session("Hidden helper", base, { parentAgent: active.ref, background: true, status: "running" });
+  const dirty = space("uncommitted", { diffStat: { additions: 8, deletions: 1 } });
+  const { ui, calls, press } = await mountWorkbench([base, dirty], [active, hidden], true);
+  assert.equal((ui.findButtonExact("Pin workspace Active work")!.props.style as HostProps).width, 34);
+  await press("Expand group Finished");
+  await press("Archive topic Active work");
+  assert.match(ui.readText(), /Running tasks.*closes the selected sessions/);
+  assert.doesNotMatch(ui.readText(), /Hidden helper|removes the directories/);
+  await press("Archive topic uncommitted");
+  assert.equal(ui.root.findAllByType("View").filter(v => v.props.accessibilityRole === "alert").length, 1);
+  assert.match(ui.readText(), /removes the directories/);
+  assert.deepEqual(calls, []);
+  await press("Archive all");
+  assert.deepEqual(calls, ["archive uncommitted"]);
+  await press("Archive topic Active work");
+  currentHosts = [];
+  ui.render();
+  await press("Archive all");
+  assert.match(toastLog.at(-1)!, /offline/);
+  currentHosts = [{ serverId: "HostA", label: "Local", status: "offline" }];
+  ui.render();
+  await press("Archive topic uncommitted");
+  assert.deepEqual(calls, ["archive uncommitted"]);
+  assert.match(toastLog.at(-1)!, /offline/);
+  ui.unmount();
+});
+
+test("clean finished batch archives only visible roots and leaves other sessions in shared workspaces alone", async () => {
+  const shared = space("shared", { kind: "directory" });
+  const done = session("Complete task", shared);
+  const active = session("Active task", shared, { status: "running" });
+  const pinned = space("pinned", { pinnedAt: "today" });
+  const { ui, calls, press } = await mountWorkbench([shared, space("empty"), pinned], [done, active]);
+  await press("Archive finished");
+  assert.deepEqual(new Set(calls), new Set(["session Complete task", "archive empty"]));
+  assert.equal(ui.findButtonPrefix("Archive all"), undefined);
+  assert.equal(toastLog.at(-1), "Archived 1 workspace");
+  ui.unmount();
+});
+
+test("busy rows reject double submission and failed worktree archives report an error without closing the parent", async () => {
+  const base = space("parent", { kind: "directory", pinnedAt: "today" });
+  const derived = space("derived", { parentWorkspace: base.ref });
+  const { ui, calls, api } = await mountWorkbench([base, derived], [session("Release", base)]);
+  let finish!: () => void;
+  const wait = new Promise<void>(resolve => { finish = resolve; });
+  const original = api.workspaces.ref;
+  api.workspaces.ref = ref => ({
+    ...original(ref),
+    archive: async () => {
+      const response = await original(ref).archive();
+      await wait;
+      throw new Error("Cannot close " + response.workspaceId);
+    },
+  });
+  const label = "Archive topic Release";
+  const run = ui.findButtonExact(label)!.props.onPress as () => Promise<void>;
+  const submitted = run();
+  run();
+  ui.render();
+  assert.equal(ui.findButtonExact(label)!.props.disabled, true);
+  assert.match(ui.readText(), /Archiving/);
+  finish();
+  await submitted;
+  await ui.settle();
+  assert.deepEqual(calls, ["archive derived"]);
+  assert.match(toastLog.at(-1)!, /Error: .*not be archived/);
+  assert.equal(ui.findButtonExact(label)!.props.disabled, false);
+  ui.unmount();
+});
+
+test("flat workspace archive closes just the selected workspace and reconfirms changed risks", async () => {
+  const base = space("base", { kind: "directory", indicator: "running" });
+  const child = space("linked", { parentWorkspace: base.ref });
+  const { ui, press, calls } = await mountWorkbench([base, child], []);
+  await press("Display preferences");
+  await press("Show a flat workspace list");
+  await press("Display preferences");
+  await press("Archive workspace base");
+  assert.match(ui.readText(), /Running tasks/);
+  spaces = [{ ...base, diffStat: { additions: 2, deletions: 1 } }, child];
+  ui.render();
+  await ui.settle();
+  await press("Archive all");
+  assert.deepEqual(calls, []);
+  assert.match(toastLog.at(-1)!, /selection changed/);
+  await press("Archive workspace base");
+  assert.match(ui.readText(), /uncommitted changes/);
+  await press("Archive all");
+  assert.deepEqual(calls, ["archive base"]);
+  ui.unmount();
 });

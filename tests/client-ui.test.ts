@@ -132,6 +132,8 @@ const state = {status: "ready", values: trySettings.schema.parse({}), revision: 
   save: async (values: Props, revision: string) => { calls.push({name: "save", input: {values, revision}}); return true; }};
 let activeLocale = "en";
 const sdk = {
+  useWorkspaceLayout: () => ({ open() {} }),
+  openExternalUrl: async () => {},
   usePaseo: () => ({ hosts: { list: async () => ({ self: { serverId: "host", label: "host" } }) } }),
   useHosts: () => [],
   getPaseoClient: () => { throw new Error("offline"); },
@@ -161,7 +163,7 @@ const sdk = {
 };
 const jsx = (type: Element["type"], props: Props, key?: string): Element => ({type, props, key});
 const Modal = Object.assign((props: Props) => jsx("Modal", props), {Content: "Modal.Content"});
-const ui = Object.assign(Object.fromEntries(["SidebarRow", "TextInput", "ScrollView", "SettingsSection", "SettingsCard",
+const ui = Object.assign(Object.fromEntries(["Icon", "ComposerPill", "SidebarRow", "TextInput", "ScrollView", "SettingsSection", "SettingsCard",
   "SettingsRow", "SettingsInput", "SettingsSwitch", "SettingsSelect", "SettingsAction"].map(name => [name, name])), {Modal, useToast: () => toast});
 const modules: Record<string, Record<string, unknown>> = {react: hooks, "react/jsx-runtime": {jsx, jsxs: jsx, Fragment: "Fragment"},
   "react-native": {View: "View", Text: "Text", Pressable: "Pressable", ScrollView: "ScrollView"}, "@getpaseo/plugin/client": sdk, "@getpaseo/plugin/client/ui": ui};
@@ -305,8 +307,9 @@ test("client registers every slot and disposes in reverse order", async () => {
     added.push(id); slots.push(slot); return () => { removed.push(id); };
   }});
   const stop = contribute(context as Parameters<typeof contribute>[0]);
-  assert.deepEqual(added, ["addScreen/try/", "addSidebarHeaderItem/launcher/", "addSidebarView/paseo-workspace/", "addSettingsScreen/settings/",
-    "addCommandCenterItem/open/global", "addCommandCenterItem/graduate/workspace", "addCommandCenterItem/stow/workspace",
+  assert.deepEqual(added, ["addScreen/try/", "addScreen/board/", "addComposerPillItem/topic-progress/",
+    "addSidebarHeaderItem/launcher/", "addSidebarView/paseo-workspace/", "addSettingsScreen/settings/",
+    "addCommandCenterItem/open/global", "addCommandCenterItem/board/global", "addCommandCenterItem/graduate/workspace", "addCommandCenterItem/stow/workspace",
     "addSlashCommand/try/workspace"]);
   const screens: NodeProps[] = [];
   const ctx = {args: "needle", workspace: {directory: "/fixture"}, openScreen: (s: NodeProps) => screens.push(s)};
@@ -314,6 +317,10 @@ test("client registers every slot and disposes in reverse order", async () => {
   slots.find(s => s.id === "graduate")!.onSelect(ctx);
   assert.deepEqual([screens[0].screenId, screens[0].params.q], ["try", "needle"]);
   assert.equal(screens[1].params.graduatePath, "/fixture");
+  const board = slots.find(s => s.id === "board" && s.context === "global")!;
+  assert.equal(board.icon, "LayoutDashboard");
+  board.onSelect(ctx);
+  assert.deepEqual(screens[2], { screenId: "board" });
   await stop(); assert.deepEqual(removed, added.reverse());
 });
 
@@ -409,9 +416,18 @@ test("sidebar trailing control opens popover and forwards workspace and agent th
   const props = {...setup(), currentScreen: {screenId: "try"}, openScreen(s: Props) { screens.push(s); order.push("screen"); },
     openPopover(c: unknown) { assert.equal(c, TryQuickPopover); order.push("popover"); }, close() {order.push("close");}};
   const header = mount(SidebarHeader, props); await header.settle();
-  assert.equal(header.find("SidebarRow").active, true);
-  header.find("SidebarRow").onPress(); header.find("Pressable", "Quick search").onPress({stopPropagation: () => order.push("stop")});
+  const [board, launcher] = header.all("SidebarRow");
+  assert.deepEqual([board.id, board.icon, board.active, launcher.id, launcher.icon, launcher.active],
+    ["board", "LayoutDashboard", false, "try", "Zap", true]);
+  assert.equal(sent(catalogRPC).length, 1);
+  board.onPress();
+  assert.deepEqual(screens.shift(), {screenId: "board"});
+  assert.equal(order.shift(), "screen");
+  launcher.onPress();
+  header.find("Pressable", "Quick search").onPress({stopPropagation: () => order.push("stop")});
   const pop = mount(TryQuickPopover, props); await pop.settle();
+  assert.equal(pop.find("TextInput").style.outlineWidth, 0);
+  assert.equal(pop.find("TextInput").style.outlineColor, "transparent");
   handlers[exec] = () => ({workspaceId: "w", agentId: "a"});
   await pop.find("Pressable", "demo").onPress();
   assert.deepEqual(order, ["screen", "stop", "popover", "close", "screen"]);
@@ -465,6 +481,8 @@ test("command preset previews a clean graduation name and reports both warnings 
   props.params.graduatePath = "/fixture/2026-12-08-demo";
   const screen = mount(TryScreen, props); await screen.settle();
   const field = screen.find("TextInput", "Target project name");
+  assert.equal(field.style.outlineWidth, 0);
+  assert.equal(field.style.outlineColor, "transparent");
   assert.equal(field.value, "demo"); field.onChangeText("library"); screen.render();
   handlers["try.lifecycle.graduate"] = () => ({symlinkWarning: "alias warning", openWarning: "open warning", workspaceId: "new"});
   const button = screen.buttons().filter(p => p.accessibilityLabel === "🎓 Graduate").pop();
@@ -1122,6 +1140,8 @@ test("retained modal submit and edit callbacks are blocked across reopen, same-b
   ui.buttons().filter(b => b.accessibilityLabel === "✏️ Rename")[0].onPress(); ui.render();
   ui.find("TextInput", "Target project name").onChangeText("batch-rename"); ui.render();
   const renameModal = ui.find("Modal"), renameInput = ui.find("TextInput", "Target project name"), renameSave = ui.find("Pressable", "Save");
+  assert.equal(renameInput.style.outlineWidth, 0);
+  assert.equal(renameInput.style.outlineColor, "transparent");
   renameModal.onOpenChange(false);
   renameInput.onChangeText("after-close");
   await renameInput.onSubmitEditing({nativeEvent: {text: "batch-rename"}});
@@ -1840,4 +1860,17 @@ test("GraduateModal, TryScreen, and TryQuickPopover localize Paseo wire DaemonRp
   } finally {
     activeLocale = "en";
   }
+});
+
+test("client rolls back every registered item in reverse order on a later registration error", () => {
+  const added: string[] = [], removed: string[] = [];
+  const client = new Proxy({}, { get: (_, method: string) => (slot: NodeProps) => {
+    if (method === "addSlashCommand") throw new Error("duplicate command");
+    const id = method + "/" + slot.id;
+    added.push(id);
+    return () => { removed.push(id); };
+  }});
+  assert.throws(() => contribute(client as Parameters<typeof contribute>[0]), /duplicate command/);
+  assert.ok(added.includes("addComposerPillItem/topic-progress"));
+  assert.deepEqual(removed, added.reverse());
 });

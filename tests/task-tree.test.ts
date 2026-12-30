@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentBucket, sidebarStatus, workspaceActivity } from "../client/task-tree/status.ts";
+import { agentBucket, sidebarStatus } from "../client/task-tree/status.ts";
 import { forest, visibleForest } from "../client/task-tree/tree.ts";
 import type { TaskAgentSnapshot, TaskWorkspaceSnapshot } from "../client/task-tree/types.ts";
 
@@ -190,7 +190,7 @@ test("initializing child keeps idle tree running before and after filtering, wor
     assert.equal(sidebarStatus(w, tree).group, "running");
     assert.equal(tree.receipt, null);
   }
-  assert.equal(sidebarStatus(w, null, workspaceActivity(agents)).group, "done");
+  assert.equal(sidebarStatus(w).group, "done");
 });
 
 test("native notifications clear on read, while receipt safety still checks lifecycle", () => {
@@ -232,17 +232,12 @@ test("native indicator wins over raw status, with a conservative fallback for mi
     indicator: "done",
     status: "failed",
   };
-  const activity = workspaceActivity([
-    { ...agent("b"), workspace: w.ref, status: "running" },
-    { ...agent("c"), workspace: w.ref, background: true, attentionReason: "permission" },
-  ]);
-  const read = () => sidebarStatus(w, null, activity).group;
+  const read = () => sidebarStatus(w).group;
   assert.equal(read(), "done");
   w.indicator = "not-a-bucket";
   assert.equal(read(), "failed");
   delete w.status;
-  assert.equal(read(), "running");
-  assert.equal(sidebarStatus(w).group, "attention");
+  assert.equal(read(), "attention");
   const [unknown] = forest([{ ...agent("a"), status: undefined }]);
   assert.ok(unknown);
   assert.equal(sidebarStatus(null, unknown).group, "attention");
@@ -269,7 +264,8 @@ test("aggregation across visible levels ranks input, unread errors, activity, un
   agents.pop();
   assert.equal(read("running"), "failed");
   agents.pop();
-  assert.equal(read("done"), "attention");
+  assert.equal(read("done"), "done");
+  assert.equal(read("attention"), "attention");
   assert.equal(forest(agents)[0]?.activeChildren, 0);
   bg.runningCount = 1;
   assert.equal(read("attention"), "running");
@@ -324,4 +320,27 @@ test("filtered descendants veto completion without affecting counts, selection, 
   hidden.attentionReason = null;
   assert.equal(filtered()[1]?.bucket, "done");
   assert.equal(filtered()[1]?.receipt, "A");
+});
+
+test("only attached normal completions are quiet, including when the child is hidden", () => {
+  const parent = { ...agent("parent"), labels: labels("A", "A") };
+  const child = { ...agent("child", "parent"), requiresAttention: true, attentionReason: "finished" };
+  assert.equal(forest([child])[0]!.bucket, "attention");
+  assert.equal(forest([{ ...child, parentAgent: null }])[0]!.bucket, "attention");
+  assert.equal(visibleForest([parent, child], null, a => a === child)[0]!.bucket, "attention");
+  for (const rows of [forest([parent, child]), visibleForest([parent, child], null, a => a === parent)]) {
+    assert.equal(rows[0]!.bucket, "done");
+    assert.equal(rows[0]!.receipt, "A");
+  }
+  const cases: [Partial<TaskAgentSnapshot>, string][] = [
+    [{ status: "closed" }, "done"], [{ status: "unknown" }, "attention"],
+    [{ attentionReason: "other" }, "attention"], [{ attentionReason: "error" }, "failed"],
+    [{ attentionReason: "permission" }, "needs_input"], [{ pendingPermissionCount: 1 }, "needs_input"],
+    [{ status: "running" }, "running"], [{ backgroundWork: { runningCount: 1 } }, "running"],
+  ];
+  for (const [patch, bucket] of cases) {
+    const [tree] = forest([parent, { ...child, ...patch }]);
+    assert.equal(tree.children[0]!.bucket, bucket);
+    assert.equal(tree.bucket, bucket);
+  }
 });

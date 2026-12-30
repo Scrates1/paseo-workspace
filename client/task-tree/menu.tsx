@@ -1,49 +1,20 @@
 import { useState, type ReactElement } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
+import { useText } from "../i18n.ts";
 import { parsePlacementHost } from "./catalog.ts";
 import type {
   TaskCatalogOptions,
-  TaskDisplayItemKey,
   TaskFilterField,
-  TaskGroupMode,
   TaskPreferenceState,
   TaskSelections,
-  TaskTitleSource,
 } from "./types.ts";
 
 type Colors = PluginHostProps["theme"]["colors"];
 
-const GROUP_OPTIONS: readonly (readonly [TaskGroupMode, string])[] = [
-  ["status", "状态"],
-  ["project", "项目"],
-  ["host", "主机"],
-];
-
-const GROUP_LABELS: Readonly<Record<TaskGroupMode, string>> = {
-  status: "状态",
-  project: "项目",
-  host: "主机",
-};
-
-const TITLE_OPTIONS: readonly (readonly [TaskTitleSource, string])[] = [
-  ["title", "标题"],
-  ["branch", "分支"],
-];
-
-const TITLE_LABELS: Readonly<Record<TaskTitleSource, string>> = {
-  title: "标题",
-  branch: "分支",
-};
-
-const DISPLAY_ITEMS: readonly (readonly [TaskDisplayItemKey, string])[] = [
-  ["project", "项目"],
-  ["host", "主机"],
-  ["branch", "分支"],
-  ["labels", "标签"],
-  ["time", "时间"],
-  ["diff", "变更"],
-];
+const GROUP_OPTIONS = ["status", "project", "host"] as const;
+const TITLE_OPTIONS = ["title", "branch"] as const;
+const DISPLAY_ITEMS = ["project", "host", "branch", "labels", "time", "diff"] as const;
 
 interface MenuEntryProps {
   readonly colors: Colors;
@@ -90,13 +61,14 @@ interface MenuFilterPageProps {
 
 function MenuFilterPage(props: MenuFilterPageProps): ReactElement {
   const { colors, field, choices, machines, selections, settings } = props;
+  const { t } = useText();
   const selected = selections[field];
   return (
     <>
       <MenuEntry
         key="all"
         colors={colors}
-        name="全部"
+        name={t("all")}
         checked={selected.size === 0}
         onPress={() => settings.change(field, [])}
       />
@@ -132,10 +104,11 @@ export interface TaskMenuProps {
 }
 
 export function Menu({ c, settings, options, selections }: TaskMenuProps): ReactElement {
+  const { t } = useText();
   const [page, setPage] = useState("");
   const { prefs: p, change, note } = settings;
   const { machines, repos, tags } = options;
-  const count = (field: TaskFilterField) => String(selections[field].size || "全部");
+  const count = (field: TaskFilterField) => String(selections[field].size || t("all"));
   const hasVisibleTags = tags.size > 1 || (!tags.has("") && tags.size > 0);
 
   return (
@@ -149,12 +122,12 @@ export function Menu({ c, settings, options, selections }: TaskMenuProps): React
       }}
     >
       {page ? <MenuEntry colors={c} name={"‹  " + page} onPress={() => setPage("")} /> : null}
-      {page === "分组" ? (
-        GROUP_OPTIONS.map(([key, name]) => (
+      {page === t("groupBy") ? (
+        GROUP_OPTIONS.map(key => (
           <MenuEntry
-            key={name}
+            key={key}
             colors={c}
-            name={name}
+            name={t(key)}
             checked={p.groupMode === key}
             onPress={() => {
               change("groupMode", key);
@@ -162,12 +135,12 @@ export function Menu({ c, settings, options, selections }: TaskMenuProps): React
             }}
           />
         ))
-      ) : page === "标题" ? (
-        TITLE_OPTIONS.map(([key, name]) => (
+      ) : page === t("rowTitle") ? (
+        TITLE_OPTIONS.map(key => (
           <MenuEntry
-            key={name}
+            key={key}
             colors={c}
-            name={name}
+            name={t(key === "title" ? "rowTitle" : key)}
             checked={p.title === key}
             onPress={() => {
               change("title", key);
@@ -175,41 +148,43 @@ export function Menu({ c, settings, options, selections }: TaskMenuProps): React
             }}
           />
         ))
-      ) : page === "显示" ? (
-        DISPLAY_ITEMS.map(([key, name]) => (
+      ) : page === t("display") ? (
+        DISPLAY_ITEMS.map(key => (
           <MenuEntry
-            key={name}
+            key={key}
             colors={c}
-            name={name}
+            name={t(key)}
             checked={p[key]}
             onPress={() => change(key, !p[key])}
           />
         ))
-      ) : page === "主机" ? (
+      ) : page === t("host") ? (
         <MenuFilterPage colors={c} field="hostFilters" choices={machines} machines={machines} selections={selections} settings={settings} />
-      ) : page === "项目" ? (
+      ) : page === t("project") ? (
         <MenuFilterPage colors={c} field="projectFilters" choices={repos} machines={machines} selections={selections} settings={settings} />
-      ) : page === "筛选标签" ? (
+      ) : page === t("filterLabels") ? (
         <MenuFilterPage colors={c} field="labelFilters" choices={tags} machines={machines} selections={selections} settings={settings} />
       ) : (
         <>
-          <MenuEntry colors={c} name="分组" detail={GROUP_LABELS[p.groupMode] + "  ›"} onPress={() => setPage("分组")} />
-          <MenuEntry colors={c} name="标题" detail={TITLE_LABELS[p.title] + "  ›"} onPress={() => setPage("标题")} />
-          <MenuEntry colors={c} name="显示" detail="  ›" onPress={() => setPage("显示")} />
+          <MenuEntry colors={c} name={t("groupBy")} detail={t(p.groupMode) + "  ›"} onPress={() => setPage(t("groupBy"))} />
+          <MenuEntry colors={c} name={t("rowTitle")} detail={t(p.title === "title" ? "rowTitle" : p.title) + "  ›"} onPress={() => setPage(t("rowTitle"))} />
+          <MenuEntry colors={c} name={t("display")} detail="  ›" onPress={() => setPage(t("display"))} />
           <View style={{ height: 1, backgroundColor: c.border, margin: 5 }} />
-          <MenuEntry colors={c} name="主机" detail={count("hostFilters") + "  ›"} onPress={() => setPage("主机")} />
-          <MenuEntry colors={c} name="项目" detail={count("projectFilters") + "  ›"} onPress={() => setPage("项目")} />
+          <MenuEntry colors={c} name={t("host")} detail={count("hostFilters") + "  ›"} onPress={() => setPage(t("host"))} />
+          <MenuEntry colors={c} name={t("project")} detail={count("projectFilters") + "  ›"} onPress={() => setPage(t("project"))} />
+          <MenuEntry colors={c} name={t("flatWorkspace")} checked={p.flatWorkspace}
+            onPress={() => change("flatWorkspace", !p.flatWorkspace)} />
           <MenuEntry
             colors={c}
-            name="显示后台工作区"
+            name={t("showBackground")}
             checked={p.showBackground}
             onPress={() => change("showBackground", !p.showBackground)}
           />
           {hasVisibleTags ? (
-            <MenuEntry colors={c} name="筛选标签" detail={count("labelFilters") + "  ›"} onPress={() => setPage("筛选标签")} />
+            <MenuEntry colors={c} name={t("filterLabels")} detail={count("labelFilters") + "  ›"} onPress={() => setPage(t("filterLabels"))} />
           ) : null}
           <View style={{ height: 1, backgroundColor: c.border, margin: 5 }} />
-          <MenuEntry colors={c} name="恢复跟随" onPress={() => change()} />
+          <MenuEntry colors={c} name={t("followNative")} onPress={() => change()} />
           <Text style={{ color: c.foregroundMuted, fontSize: 11, padding: 9 }}>{note}</Text>
         </>
       )}

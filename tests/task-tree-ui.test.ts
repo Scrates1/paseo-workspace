@@ -56,15 +56,21 @@ const clientStateUrl = pathToFileURL(
 ).href;
 const realClientState = (await import(clientStateUrl)) as Record<string, unknown>;
 
+const borrowedHosts: string[] = [];
+let rpcHookCalls = 0;
 const sdkModule: Record<string, unknown> = {
   ...realClientState,
   useHosts: () => currentHosts,
-  getPaseoClient: (host: string) => ({
-    projects: { list: (...args: unknown[]) => listProjects(host, args) },
-  }),
+  getPaseoClient: (host: string) => {
+    borrowedHosts.push(host);
+    return { projects: { list: (...args: unknown[]) => listProjects(host, args) } };
+  },
   usePaseo: () => ({ hosts: { list: async () => ({ self: { serverId: "host", label: "书房" } }) } }),
   useSettings: () => ({ status: "loading", saving: false, saveError: null, save: async () => false }),
-  useRpc: () => async () => { throw new Error("unexpected rpc"); },
+  useRpc: () => {
+    rpcHookCalls++;
+    return async () => { throw new Error("unexpected rpc"); };
+  },
   defineTranslations: (def: { resources: { en: Record<string, string>; "zh-CN": Record<string, string> } }) => ({
     ...def,
     message: (key: string) => def.resources.en[key],
@@ -82,7 +88,7 @@ preModules["@getpaseo/plugin/client/ui"] = {
   Modal,
   ScrollView: "ScrollView",
   TextInput: "TextInput",
-  SidebarRow: "SidebarRow",
+  Icon: "Icon", SidebarRow: "SidebarRow",
   useToast: () => ({ show() {} }),
 };
 
@@ -110,7 +116,7 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
 
   let snapshot: Snapshot = {
     projects: [],
-    workspaces: [{ ref: ws, name: "示例" }],
+    workspaces: [{ ref: ws, name: "示例", indicator: "done" }],
     agents: [
       { ref: root, title: "发布准备", workspace: ws, status: "idle", attentionReason: "finished" },
       { ref: child, title: "检查", parentAgent: root, workspace: makeRef("other"), status: "idle" },
@@ -195,22 +201,25 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
   };
 
   assert.ok(button("显示偏好"), "缺少显示偏好入口");
-  assert.match(read(), /发布准备 .*运行中 · 1 个进行中 · 共 2 个子任务/);
+  assert.match(read(), /发布准备 .*1\/3 进行中/);
   assert.doesNotMatch(read(), /构建/);
   await updateLeaf({ attentionReason: "permission" });
-  assert.match(read(), /需要输入/);
+  assert.match(read(), /待拍板/);
   await click("展开 发布");
   await click("展开 检查");
   assert.equal((button("打开 构建")!.props.accessibilityState as { selected?: boolean }).selected, true);
   await click("打开 构建");
   assert.equal(opened, leaf);
   await updateLeaf({ attentionReason: "error", requiresAttention: true, status: "error" });
-  assert.match(read(), /发布准备 .*失败/);
+  assert.match(read(), /发布准备 .*异常/);
   await updateLeaf({ requiresAttention: false });
-  assert.doesNotMatch(read(), /失败|已验证/);
+  assert.doesNotMatch(read(), /异常|已验证/);
   await updateLeaf({ status: "idle", attentionReason: null });
-  assert.match(read(), /发布准备 .*共 2 个子任务.*检查 .*共 1 个子任务.*构建/);
-  assert.doesNotMatch(read(), /运行中|已完成|等待汇总|已验证/);
+  assert.ok(button("展开分组 已结束"));
+  assert.doesNotMatch(read(), /发布准备/);
+  await click("展开分组 已结束");
+  assert.match(read(), /发布准备 .*2 个子任务已完成.*检查 .*1 个子任务已完成.*构建/);
+  assert.doesNotMatch(read(), /运行中|等待汇总|已验证/);
   await click("折叠 发布");
 
   const bindReceipt = async (run: string, proof: string) => {
@@ -218,7 +227,7 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
       ...snapshot,
       agents: snapshot.agents.map(a =>
         a.ref === root
-          ? { ...a, requiresAttention: true, labels: { "task-tree.run": run, "task-tree.verified": proof } }
+          ? { ...a, requiresAttention: false, labels: { "task-tree.run": run, "task-tree.verified": proof } }
           : a,
       ),
     };
@@ -227,15 +236,17 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
     await ui.settle();
   };
   await bindReceipt("2588b47-A", "2588b47-A");
-  assert.match(read(), /待查看.*已验证 · 2588b47-A/);
+  assert.match(String(button("打开 发布准备")?.props.accessibilityLabel), /已验证.*2588b47-A/);
   await updateLeaf({ status: "running" });
   assert.doesNotMatch(read(), /已验证/);
   await updateLeaf({ status: "closed" });
   await bindReceipt("2588b47-B", "2588b47-A");
   assert.doesNotMatch(read(), /已验证/);
   await bindReceipt("2588b47-B", "2588b47-B");
-  assert.match(read(), /已验证 · 2588b47-B/);
-  await click("工作区");
+  assert.match(String(button("打开 发布准备")?.props.accessibilityLabel), /已验证.*2588b47-B/);
+  await click("显示偏好");
+  await click("仅按平面工作区显示");
+  await click("显示偏好");
   await click("打开工作区");
   assert.equal(opened, ws);
   ui.unmount();
@@ -369,9 +380,35 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
     const checkPrivate = () =>
       assert.doesNotMatch(JSON.stringify(ui.toJSON()), /远程检查|隐藏助手|个子任务|个进行中|已验证|PRIVATE/);
 
+    setNative({ projectFilters: [JSON.stringify(["remote", "project"])] });
     await mountWeb();
+    assert.match(read(), /远程检查/);
+    assert.doesNotMatch(read(), /发布准备/);
+    unmountWeb();
+    assert.deepEqual(borrowedHosts, []);
+    assert.equal(rpcHookCalls, 0);
+
+    const listedHosts: string[] = [];
+    listProjects = async host => {
+      listedHosts.push(host);
+      return { projects: [{ projectId: "project", projectKey: host === "remote" ? "shared-key" : "other" }] };
+    };
+    setNative({ projectFilters: ["shared-key"] });
+    await mountWeb();
+    assert.deepEqual(borrowedHosts, ["host", "remote"]);
+    assert.deepEqual(listedHosts, borrowedHosts);
+    assert.equal(rpcHookCalls, 0);
+    assert.match(read(), /远程检查/);
+    assert.doesNotMatch(read(), /发布准备/);
+    unmountWeb();
+
+    setNative();
+    borrowedHosts.length = 0;
+    await mountWeb();
+    assert.deepEqual(borrowedHosts, []);
+    assert.equal(rpcHookCalls, 0);
     assert.ok(button("折叠分组 运行中"), "跨工作区子任务运行时父树应在运行中分组");
-    assert.match(read(), /main · 发布准备.*仓库.*书房.*蓝色.*\+7 −1/);
+    assert.match(read(), /main · 发布准备.*\+7.*−1.*仓库.*书房.*蓝色/);
     assert.doesNotMatch(read(), /原名|隐藏助手|PRIVATE/);
 
     const menuBtn = button("显示偏好")!;
@@ -404,8 +441,8 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
       - ((parentRow.props.style as { marginLeft: number }).marginLeft),
       14,
     );
-    assert.equal(((parentRow.children[0] as unknown as { props: { style: { width: number } } }).props.style).width, 22);
-    assert.equal(((childRow.children[0] as unknown as { props: { style: { width: number } } }).props.style).width, 22);
+    assert.equal(((parentRow.children[0] as unknown as { props: { style: { width: number } } }).props.style).width, 18);
+    assert.equal(((childRow.children[0] as unknown as { props: { style: { width: number } } }).props.style).width, 18);
 
     await click("打开 main · 远程");
     assert.equal(opened, secondAgent);
@@ -449,12 +486,12 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
     await pressExact("显示偏好", "显示后台工作区", "显示偏好");
     checkPrivate();
     assert.match(read(), /发布准备 .*运行中/);
-    await pressExact("工作区");
+    await pressExact("显示偏好", "仅按平面工作区显示", "显示偏好");
     assert.doesNotMatch(read(), /远程工作区/);
     await pressExact("显示偏好", "显示后台工作区", "显示偏好");
     await click("打开工作区 远程");
     assert.equal(opened, otherWs);
-    await pressExact("任务树");
+    await pressExact("显示偏好", "仅按平面工作区显示", "显示偏好");
     assert.ok(button("展开 发布准备"));
     assert.doesNotMatch(read(), /隐藏助手/);
     await pressExact("显示偏好", "恢复跟随", "显示偏好");
@@ -515,11 +552,11 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
     setNative();
     const pin = "2026-12-15T00:00:00Z";
     const cases: readonly [Ref, string, string, string][] = [
-      [ws, "甲", "done", "已完成"],
+      [ws, "甲", "done", "已结束"],
       [makeRef("working"), "乙", "running", "运行中"],
       [makeRef("review"), "丙", "attention", "待查看"],
-      [makeRef("failure"), "丁", "failed", "失败"],
-      [makeRef("input"), "戊", "needs_input", "需要输入"],
+      [makeRef("failure"), "丁", "failed", "异常"],
+      [makeRef("input"), "戊", "needs_input", "待拍板"],
       [otherWs, "己", "running", "已置顶"],
     ];
     snapshot = {
@@ -570,20 +607,23 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
     const ordered = (suffix: string) => cases.map(([, name, , label]) => [label, name + suffix]).reverse();
 
     await mountWeb();
-    assert.deepEqual(sections(), ordered("会话"));
+    // The remote workspace is running an unrelated topic. Its visitor is idle.
+    assert.deepEqual(sections(), ordered("会话").slice(0, 5));
+    assert.ok(button("展开分组 已结束"));
     assert.match(read(), /己会话 .*运行中/);
-    await pressExact("工作区");
+    await pressExact("显示偏好", "仅按平面工作区显示", "显示偏好");
+    await pressExact("展开分组 已结束");
     assert.deepEqual(sections(), ordered(""));
     await mutate("workspaces", otherWs, { pinnedAt: null, indicator: "attention" });
     assert.equal(button("折叠分组 已置顶"), undefined);
     assert.equal(sectionOf("己")[0], "待查看");
     await mutate("workspaces", otherWs, { pinnedAt: pin, indicator: "done" });
     assert.equal(sectionOf("己")[0], "已置顶");
-    await pressExact("任务树", "展开 甲会话", "展开 检查");
+    await pressExact("显示偏好", "仅按平面工作区显示", "显示偏好", "展开 甲会话", "展开 检查");
     const family = ["甲会话", "检查", "远程检查"];
-    assert.deepEqual(sectionOf("甲会话"), ["已完成", ...family]);
+    assert.deepEqual(sectionOf("甲会话"), ["已结束", ...family]);
     await mutate("agents", root, { labels: { "task-tree.run": "A", "task-tree.verified": "A" } });
-    assert.match(read(), /已验证 · A/);
+    assert.match(String(button("打开 甲会话")?.props.accessibilityLabel), /已验证.*A/);
     await mutate("agents", secondAgent, { status: "initializing" });
     assert.equal(sectionOf("甲会话")[0], "运行中");
     assert.doesNotMatch(read(), /已验证/);
@@ -596,20 +636,22 @@ test("Task Tree UI preserves stable refs, live folding/receipts, native preferen
     await triggerSync();
     assert.equal(sectionOf("甲会话")[0], "运行中");
     assert.doesNotMatch(JSON.stringify(ui.toJSON()), /远程检查|己会话|个进行中|共 2 个|已验证|展开 检查|折叠 检查/);
-    assert.match(read(), /共 1 个子任务/);
+    assert.deepEqual(sectionOf("甲会话"), ["运行中", "甲会话", "检查", "乙会话"]);
     setNative();
     await triggerSync();
 
     // Sibling workspace failure vs inline task status
     await mutate("agents", secondAgent, { status: "idle", attentionReason: null });
     await mutate("workspaces", ws, { indicator: "failed" });
-    assert.equal(sectionOf("甲会话")[0], "失败");
+    assert.equal(sectionOf("甲会话")[0], "异常");
     await mutate("agents", child, { parentAgent: null, status: "error", attentionReason: "error", requiresAttention: true });
-    assert.equal(sectionOf("检查")[0], "失败");
+    assert.equal(sectionOf("检查")[0], "异常");
     await mutate("workspaces", ws, { pinnedAt: pin });
-    assert.match(String(button("打开 甲会话")!.props.accessibilityLabel), /工作区失败/);
+    assert.match(String(button("打开 检查")!.props.accessibilityLabel), /异常/);
+    assert.match(String(button("打开 甲会话")!.props.accessibilityLabel), /已验证/);
     await mutate("agents", root, { status: "running" });
-    assert.match(String(button("打开 甲会话")!.props.accessibilityLabel), /运行中 · 工作区失败/);
+    assert.match(String(button("打开 甲会话")!.props.accessibilityLabel), /运行中/);
+    assert.doesNotMatch(String(button("打开 甲会话")!.props.accessibilityLabel), /异常|已验证/);
     unmountWeb();
 
     // Part 4: Throwing localStorage gracefully degrades to in-memory ("不可读" / "仅本次")
